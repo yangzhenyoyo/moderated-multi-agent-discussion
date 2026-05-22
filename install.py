@@ -242,9 +242,14 @@ def update_config_storage_path(skill_root):
     """更新 config.json 中的 storage.path"""
     config_path = os.path.join(skill_root, 'config.json')
     
-    # 从 MMD_CONFIG 读取 moderator agent
+    # 从 MMD_CONFIG 读取 moderator agent（必须存在）
     mmd_cfg = load_mmd_config()
-    moderator = mmd_cfg.get('moderator_agent', 'discussion-master')
+    moderator = mmd_cfg.get('moderator_agent')
+    if not moderator:
+        print("❌ 错误：未找到 moderator_agent 配置")
+        print(f"   请先运行安装脚本：python3 install.py")
+        print(f"   或手动创建 {MMD_CONFIG} 并添加 moderator_agent 字段")
+        return config_path
     
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
@@ -385,11 +390,15 @@ def select_moderator(config):
     print()
     
     while True:
-        choice = input("请选择 moderator agent [0-10，默认 0]: ").strip()
-        if choice == '' or choice == '0':
-            return 'discussion-master'
+        choice = input("请选择 moderator agent [0-10]: ").strip()
+        if choice == '':
+            print("❌ 必须选择 moderator agent，不能为空")
+            continue
         try:
-            idx = int(choice) - 1
+            idx = int(choice)
+            if idx == 0:
+                return 'discussion-master'
+            idx = idx - 1
             if 0 <= idx < len(all_agents):
                 return all_agents[idx]['id']
         except ValueError:
@@ -403,7 +412,17 @@ def main():
     print(f"[INFO] Skill 安装路径: {skill_root}")
     print()
     
-    # Step 0: 选择 moderator agent
+    # 先加载 OpenClaw 配置
+    print("[配置] 加载 OpenClaw 配置...")
+    try:
+        config = load_openclaw_config()
+        print("   ✅ 配置已加载")
+    except Exception as e:
+        print(f"   ❌ 加载失败: {str(e)}")
+        return
+    print()
+    
+    # Step 0: 选择 moderator agent（必须先完成）
     print("[0/6] 配置 Moderator Agent...")
     moderator_agent = select_moderator(config)
     print(f"   ✅ 已选择: {moderator_agent}")
