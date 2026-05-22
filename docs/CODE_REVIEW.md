@@ -366,3 +366,77 @@ config['storage'] = {
 
 3. **sessions_spawn 集成方案？**
    - 建议 SKILL.md 直接调 `sessions_spawn`，然后通过 `python3 mmd_engine.py round ...` 写入，mmd_engine.py 保持纯状态管理。
+
+---
+
+## §11 不处理项及原因说明
+
+以下为 reviewer 提出的待处理项中**选择不处理**或**认为不是问题**的项目：
+
+### 11.1 P1 - moderator agent 硬编码
+
+**问题**：install.py:24 硬编码 `MODERATOR_AGENT = 'discussion-master'`
+
+**决策**：不修改
+
+**原因**：
+- MMD 项目的设计假设主持人 agent 名称是固定的 `discussion-master`
+- 改变主持人名称需要同时修改 openclaw.json 和其他配置，成本高
+- 实际项目中主持人 agent 名称变更频率极低
+- **处理方式**：在预检查输出中添加了说明，告知用户如果需要更换主持人需手动修改 install.py:24
+
+### 11.2 P2 - sessions_spawn 集成
+
+**问题**：SKILL.md 中描述了轮次控制算法但未实际调用 sessions_spawn
+
+**决策**：暂不实现
+
+**原因**：
+- sessions_spawn 集成需要 OpenClaw Agent Runtime 支持
+- 当前 mmd_engine.py 已实现纯状态管理
+- 主持人 agent 的 SKILL.md 已描述算法逻辑，可手动执行
+- 后续集成时可按 §10.3 的建议：SKILL.md 直接调 sessions_spawn，mmd_engine.py 保持纯状态管理
+
+### 11.3 P3 - install.py 步骤编号
+
+**问题**：某些分支中步骤编号不连续
+
+**决策**：不处理
+
+**原因**：
+- 步骤编号仅用于用户界面提示，不影响功能
+- 用户实际关注的是"已完成"和"待完成"状态，不是编号数字
+- 修复成本与收益不成比例
+
+### 11.4 P3 - accountId 取前2字符可能碰撞
+
+**问题**：`agent_id[:2]` 在少数情况下可能重复
+
+**决策**：已改为使用完整 agent_id
+
+**说明**：此问题在之前的修复中已解决（commit bb7d80f），现使用完整 agent_id 作为 accountId。
+
+### 11.5 P3 - 迁移兼容性警告
+
+**问题**：CODE_REVIEW.md §7 提到迁移后需要修改 import
+
+**决策**：保留现状
+
+**原因**：
+- feishu_ui.py 已独立为模块，实际使用时通过 `from feishu_ui import ...` 是正确的
+- SKILL.md 中如有用到类方法的情况，需使用者自行更新 import
+- 这是文档与实现一致性问题，不是代码 bug
+
+---
+
+## §12 仍待实现项（需要 OpenClaw Runtime 支持）
+
+以下功能已完成设计，但**实现依赖 OpenClaw Agent Runtime**：
+
+| 项目 | 说明 | 依赖 |
+|------|------|------|
+| sessions_spawn 集成 | 在讨论过程中实际调用参与者 agents | OpenClaw sessions_spawn API |
+| 实时进度条 | SKILL.md §1.2 描述的轮次进度显示 | 需要消息编辑能力 |
+| 飞书按钮回调处理 | 参与者选择按钮的实际回调逻辑 | OpenClaw 消息交互 |
+
+这些功能需要在主持人 agent 实际加载 SKILL.md 并与 OpenClaw Runtime 集成后才能实现。
