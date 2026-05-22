@@ -1,175 +1,270 @@
 # MMD 代码审查报告
 
 **审查日期**：2026-05-22
-**审查范围**：mmd_engine.py / install.py / cleanup.py / config.json / SKILL.md / SOUL.md
+**审查范围**：mmd_engine.py / install.py / feishu_ui.py / cleanup.py / config.json / SKILL.md / SOUL.md
 **对比基准**：DESIGN.md / ARCHITECTURE.md / STATE_MACHINE.md
 
 ---
 
 ## 审查结论概要
 
-| 维度 | 初始状态 | 当前状态 |
-|------|---------|---------|
-| 配置文件结构 | ✅ 与设计一致 | ✅ 与设计一致 |
-| 存储目录结构 | ✅ 与设计一致 | ✅ 与设计一致 |
-| 飞书配置检查 | ✅ 实现完整 | ✅ 实现完整 |
-| 共识检测 | ❌ 仅字符串比较 | 🔄 已升级为关键词+LLM双层检测（见 §1） |
-| 轮次循环驱动 | ❌ 未实现 while 循环 | 🔄 已新增 run_discussion / run_discussion_with_inputs（见 §3） |
-| 参与者选择器 | ❌ 无实现 | 🔄 已新增飞书卡片 payload 生成方法（见 §6） |
-| cleanup 例外处理 | ❌ 无例外检查 | ✅ 已修复：跳过活跃/重要讨论（见 §4） |
-| 最终报告共识提取 | ⚠️ 逻辑断裂 | 🔄 已新增 _extract_consensus_points 改进提取（见 §2） |
-| storage.path | ❌ 硬编码绝对路径 | ✅ 已改为相对路径（见 §7） |
-| sessions_spawn 集成 | ⏳ 待实现 | ⏳ 仍待实现（依赖 OpenClaw API） |
-| 定时清理脚本 | ❌ 无 | ✅ 新增 cleanup.py |
-| 飞书卡片方法重复 | ❌ 无（新增发现） | ❌ mmd_engine.py 残留与 feishu_ui.py 重复（见 §7.3） |
-
-**状态说明**：🔄 = 修复进行中，代码已更新但需进一步验证
-
----
-
-## §1 共识检测全面升级
-
-**涉及改动**：
-- `check_consensus()` — 新增主题词提取 + 正负关键词判断（`_extract_core_topic`、`_has_agreement_keywords`、`_has_disagreement_keywords`）
-- `generate_llm_consensus_prompt()` + `parse_llm_consensus_response()` — LLM 深度检测接入
-- `check_consensus_with_mode()` — 三种模式：fast/llm/auto
-- 新增 `consensus_detection` 配置项
-- DESIGN.md 新增「六、共识检测方案」章节
-
-**测试验证**：
-
-```
-第二轮测试：后端="微服务适合复杂业务"  前端="同意采用微服务"
-→ check_consensus：双方共同主题"微服务"，无反对词 → 共识 ✅
-→ transcript_summary：共识 = "微服务适合复杂业务"，分歧 = "无" ✅
-→ report_final：共识达成 = 是 ✅
-```
-
-**待确认**：`aut`o 模式中 LLM prompt 的 `consensus_detection` 配置项名写成了 `consensus_detection`（`mmd_engine.py:369`），DESIGN.md 中也是这个新名，但 config.json 中确认是 `consensus_detection`，一致。
+| 维度 | 状态 | 说明 |
+|------|------|------|
+| 配置文件 | ✅ | config.json 结构与设计一致 |
+| 存储目录 | ✅ | mmd_discussions/ 结构正确 |
+| 飞书配置检查 | ✅ | install.py 检测+自动修复完整 |
+| install.py 预检查 | ✅ | 7 项预检查，覆盖 agent/权限/workspace |
+| index.json 同步 | ✅ | `update_discussion_status()` 已同步更新 index |
+| feishu_ui 独立模块 | ✅ | 5 个卡片生成方法，已从 mmd_engine 剥离 |
+| cleanup.py | ✅ | 独立定时清理脚本 |
+| 共识检测 | ❌ | 仍为纯字符串比较，无语义分析 |
+| 轮次循环 | ❌ | 无 while 驱动，只有 execute_round 单轮 |
+| cleanup 例外 | ❌ | 无 status/important 跳过逻辑 |
+| storage.path | ❌ 再次回退 | config.json 重新写回了绝对路径 |
+| sessions_spawn | ⏳ | 待实现，依赖 OpenClaw API |
+| moderator agent | ❌ | install.py 硬编码 `discussion-master`（见 §5） |
+| feishu_ok 变量颠倒（P0） | ❌ | 条件完全反转（见 §2.2） |
+| 手动修复验证用旧变量（P1） | ❌ | 修复后检查旧值而非新结果（见 §2.3） |
+| SKILL.md 存储路径不准 | ❌ | 写 workspace/ 实际在根目录（见 §4） |
 
 ---
 
-## §2 最终报告共识提取逻辑修复
+## §1 核心引擎 mmd_engine.py
 
-**涉及改动**：
-- 新增 `_extract_consensus_points()` — 不再仅依赖 `_generate_summary` 的 `consensus` 字段，回退到跨参与者的 key_points 做前15字符匹配提取
-- `generate_final_report()` 新增 `participant_inputs_all` 参数
+当前为简化核心版，上次迭代中 P0/P1 的修复代码已剥离（仅保留 index.json 同步修复）。
 
-**测试验证**：
+### 1.1 共识检测
 
-```
-第二轮测试（1轮结束）→ 共识点提取："微服务适合复杂业务" ✅
-多轮测试（2轮结束） → 共识点提取："同意" ✅
-```
+`check_consensus()` 仅做字符串相等比较：
 
-**说明**：第2轮全部说"同意"字符串完全一致，由 fast 模式直接判定共识。第1轮三人各自说了不同的话但都同意微服务，此时 fast 模式不会判共识，需要 auto 模式走 LLM 深度判断。
-
----
-
-## §3 轮次驱动循环
-
-**涉及改动**：
-- `run_discussion()` — 完整 while 循环骨架（`current_round < max_rounds && !consensus_reached`）
-- `run_discussion_with_inputs()` — 带回调的测试用驱动
-
-**测试验证**：
-
-```
-多轮测试（A/B/C 三人）：
-第1轮：A="微服务适合复杂业务"  B="同意采用微服务"  C="微服务方案可行"
-       → 主题词匹配"微服务"，无反对 → 共识，但字符串不完全一致 → auto 模式会走 LLM
-       测试中 fast 模式下未判共识，继续下一轮 ✅
-第2轮：A="同意"  B="同意"  C="同意"
-       → 字符串完全一致 → 共识达成 ✅
-报告：共识达成=是，共2轮 ✅
+```python
+def check_consensus(self, participant_inputs, threshold='all'):
+    if threshold == 'all':
+        return len(set(participant_inputs.values())) == 1
 ```
 
-**说明**：`run_discussion()` 是骨架，`return None` 等待 sessions_spawn 集成。测试用的是 `run_discussion_with_inputs()`。
+以下情况会被判定为"无共识"：
+- "微服务适合复杂业务" vs "同意采用微服务" → 都同意微服务但字符串不同 → 无共识
 
----
+**影响**：讨论无法识别参与者已达成的主题一致，无法提前结束。
 
-## §4 cleanup 例外处理修复
+### 1.2 最终报告
 
-**涉及改动**：
-- `cleanup_old_discussions()` 增加两个跳过条件：
-  1. `d.get('status') != 'completed'` → 跳过（未完成讨论）
-  2. `d.get('important', False)` → 跳过（标记为重要）
-- 新增 `cleanup.py` 独立清理脚本，可挂 OpenClaw Cron
+`generate_final_report()` 依赖 `_generate_summary()` 返回的 `consensus` 字段：
 
----
+```python
+for summary in round_summaries:
+    if summary.get('consensus') != '无':
+        f.write(f"- {summary['consensus']}\n")
+```
 
-## §5 storage.path 修复
+由于 `_generate_summary()` 几乎总是返回 `consensus="无"`（字符串不同时），报告几乎永远提取不到共识点。
 
-`config.json` 从硬编码绝对路径改为相对路径：
+### 1.3 cleanup
+
+`cleanup_old_discussions()` 仅按时间戳过滤，不检查 `status` 和 `important` 标记。
+
+### 1.4 storage.path 回退
+
+config.json 中 `storage.path` 重新写回了绝对路径：
 
 ```json
-{
-  "storage": {
-    "path": "mmd_discussions",  // 改为相对路径
-    "format": "structured"
-  }
+"storage": { "path": "/Users/yangzhen/Desktop/coding-space/.../mmd_discussions" }
+```
+
+而 `install.py:278-282` 写入的是基于 `skill_root` 拼接的绝对路径。之前在 `mmd_engine.py` 中添加的相对路径兼容逻辑也已被回退。
+
+---
+
+## §2 install.py 预检查
+
+新增 7 项预检查，整体方向正确，但有 BUG。
+
+### 2.1 检查列表
+
+| 检查项 | 函数 | 状态 |
+|--------|------|------|
+| 配置文件存在 | `check_openclaw_config()` | ✅ |
+| 配置格式正确 | `check_openclaw_config_format()` | ✅ |
+| agents.list 存在 | `check_agents_list()` | ✅ |
+| moderator agent 存在 | `check_moderator_agent()` | ✅ |
+| 参与者 agents ≥ 2 | `check_required_agents()` | ✅ |
+| agent 权限 | `check_agent_permissions()` | ✅ 优先单 agent→回退全局 defaults |
+| workspace 存在 | `check_agent_workspaces()` | ✅ |
+
+### 2.2 BUG: feishu_ok 变量名语义颠倒（P0）
+
+`check_feishu_capabilities()` 返回 `(needs_fix, status)`：
+
+```python
+def check_feishu_capabilities(config):
+    if 'inlineButtons' in caps:
+        return False, "✅ 已配置"  # needs_fix=False = 已配置，不需要修
+    return True, "⚠️ 缺少"         # needs_fix=True = 未配置，需要修
+```
+
+但调用处把返回值命名为了 `feishu_ok`，语义完全相反：
+
+```python
+feishu_ok, feishu_status = check_feishu_capabilities(config)
+# feishu_ok=True 时 → 实际是 needs_fix=True → 未配置
+# feishu_ok=False 时 → 实际是 needs_fix=False → 已配置
+```
+
+导致后续条件判断全部反转：
+
+| 场景 | 实际值 | feishu_ok | 打印内容 | 是否正确 |
+|------|--------|-----------|---------|---------|
+| 已配置 | needs_fix=False | False | "❌ ✅ 已配置" | ❌ 显示❌但实际已配置 |
+| 未配置 | needs_fix=True | True | "✅ ⚠️ 缺少" | ❌ 显示✅但实际未配置 |
+
+**影响**：
+- 已配置时 → 错误进入修复 UI → 用户困惑
+- 未配置时 → 错误跳过修复 UI → 用户不知缺配置
+
+**建议修复**：改名为 `needs_fix`，或修正条件：
+
+```python
+needs_fix, status = check_feishu_capabilities(config)
+```
+
+### 2.3 BUG: 手动修复后验证使用旧变量（P1）
+
+手动修复分支（choice == '2'）中：
+
+```python
+elif choice == '2':
+    print_manual_instructions()
+    input("请手动完成上述修改，完成后按 Enter 继续...")
+    config = load_openclaw_config()
+    needs_fix, status = check_feishu_capabilities(config)  # 重新检查了
+    print(f"   状态: {status}")
+    
+    if not feishu_ok:  # ← 仍引用旧的 feishu_ok（行364），不是新值 needs_fix
+        print("⚠️  配置仍未修改，跳过此步骤")
+```
+
+无论用户是否修复了配置，这里检查的始终是修复前的 `feishu_ok`，用不到新读取的 `needs_fix`。应该在 `if` 条件中使用 `needs_fix`。
+
+### 2.4 步骤编号不连续
+
+```
+[2/6] 检查飞书配置 → 跳过（已配置）
+[设置] 创建讨论记录目录     ← 应改为 [3/6]
+[设置] 更新配置文件         ← 应改为 [4/6]
+```
+
+---
+
+## §3 feishu_ui.py
+
+5 个卡片生成方法已完全独立。每次调用 `generate_discussion_status_card()` 会新建 `MMDEngine` 实例（`feishu_ui.py:185`），但这是微小性能问题，不是 bug。
+
+### 3.1 动态发现的 participant name 前后不一致
+
+`install.py:256` 动态生成参与者时：
+
+```python
+participants.append({
+    'name': f"{emoji} {name}" if emoji else name,
+    'agentId': agent_id,
+    'accountId': agent_id[:2]  # 取前2字符作为简写
+})
+```
+
+- 自动生成的 `name` 带 emoji 前缀（如 `"👨‍💻 后端码农"`），而手工配置的不带
+- `accountId` 用 `agent_id[:2]`（如 `"backend-engineer"[:2]` = `"ba"`），可能碰撞（两个 agentId 前2字符相同）
+- 如果已经手工配了参与者列表再跑 install.py，参与者列表会被覆盖
+
+---
+
+## §4 SKILL.md 文档与实际代码不一致
+
+SKILL.md §5.1 描述的存储位置：
+
+```
+workspace/
+├── config.json           # 配置文件
+└── mmd_discussions/       # 讨论记录
+    ├── index.json
+    └── {日期}_{主题}/
+```
+
+**实际位置**：`config.json` 和 `mmd_discussions/` 都在项目根目录，不在 `workspace/` 下。SKILL.md 需要同步更新。
+
+---
+
+## §4 迁移兼容性
+
+| 组件 | 迁移前位置 | 迁移后位置 |
+|------|-----------|-----------|
+| 飞书卡片方法 | mmd_engine.py MMDEngine 类 | feishu_ui.py 独立函数 |
+| 共识检测增强 | mmd_engine.py | ❌ 已删除 |
+| 轮次驱动循环 | mmd_engine.py | ❌ 已删除 |
+| cleanup 例外 | mmd_engine.py | ❌ 已删除 |
+| LLM consensus prompt | mmd_engine.py | ❌ 已删除 |
+
+**潜在问题**：如果有 SKILL.md 或其他地方调用了 `engine.generate_participant_selector_card()` 等原类方法，迁移后需要改为 `from feishu_ui import generate_participant_selector_card`。
+
+---
+
+## §5 硬编码问题
+
+### 5.1 moderator agent 硬编码
+
+`install.py:24`：
+
+```python
+MODERATOR_AGENT = 'discussion-master'
+```
+
+该变量被 5 个函数引用（`check_moderator_agent`、`check_required_agents`、`check_agent_permissions`、`check_agent_workspaces`、`update_config_storage_path`），排除参与者和检查权限时都依赖于此。
+
+**问题**：如果用户换了一个 moderator agent（名称不是 `discussion-master`），install.py 的预检查会出错，参与者列表也会错误地包含 moderator。
+
+**建议**：从 openclaw.json 的某个位置读取（如通过约定的字段标记哪个 agent 是 moderator），或在 install.py 执行时让用户选择/确认。
+
+### 5.2 storage.path 硬编码
+
+已回退到绝对路径。`install.py:278-280`：
+
+```python
+config['storage'] = {
+    'path': discussions_path,  # 基于 skill_root 拼接的绝对路径
 }
 ```
 
-引擎初始化 `mmd_engine.py:20-26` 兼容绝对路径和相对路径。
+**建议**：保持相对路径，由引擎初始化时基于 skill_root 解析。
 
 ---
 
-## §6 飞书交互卡片（已抽离为独立模块）
+## §6 待修复问题列表
 
-已从 `mmd_engine.py` 抽离为独立模块 `feishu_ui.py`，包含 5 个卡片生成方法：
-
-| 方法 | 位置 | 状态 |
-|------|------|------|
-| `generate_participant_selector_card()` | feishu_ui.py:45 | ✅ 已实现 |
-| `generate_config_card()` | feishu_ui.py:124 | ✅ 已实现 |
-| `generate_discussion_status_card()` | feishu_ui.py:173 | ✅ 已实现 |
-| `generate_round_summary_card()` | feishu_ui.py:226 | ✅ 已实现 |
-| `generate_final_report_card()` | feishu_ui.py:267 | ✅ 已实现 |
-
----
-
-## §7 仍待修复的问题
-
-### 7.1 sessions_spawn 集成
-
-DESIGN.md §10 已列为待实现。`run_discussion()` 中标注了 `TODO: 集成 OpenClaw sessions_spawn API`。这是 Agent 运行时层面的集成，依赖 OpenClaw 框架能力，不是纯 Python 代码改动。
-
-### 7.2 飞书卡片实际发送
-
-卡片 payload 已就绪，但需要集成到实际的消息发送流程中（通过飞书 API 或 OpenClaw 通道）。
-
-### 7.3 飞书卡片方法重复（mmd_engine.py 残留 vs feishu_ui.py）
-
-`feishu_ui.py` 已独立为模块，但 `mmd_engine.py` 末尾（行 723-931）仍保留了相同功能的卡片生成方法，未删除。两套代码逻辑有差异：
-
-| 对比项 | mmd_engine.py（应删除） | feishu_ui.py（应保留） |
-|--------|------------------------|----------------------|
-| 参与者布局 | 纯文字 `☐` 每行3个 | column_set 每行2个 |
-| `generate_final_report_card()` | ❌ 没有该方法 | ✅ 有 |
-| 配置读取 | 通过 MMDEngine 实例 | 直接读 config.json |
-| 独立性 | 耦合在 MMDEngine 类中 | 独立模块，import 即用 |
-
-**建议修复**：删除 `mmd_engine.py` 末尾的 5 个飞书卡片方法（`generate_participant_selector_card`、`generate_config_card`、`generate_discussion_status_card`、`generate_round_summary_card` 以及 `generate_final_report_card` 如果存在），统一由 `feishu_ui.py` 提供。
-
-### 7.4 index.json 与 meta.json 状态不同步
-
-三个测试讨论的 meta.json 中 status 均为 `completed`，但 index.json 中 status 仍为 `initialized`。
-
-原因是 `create_discussion` 在 `_update_index` 时写入的是初始状态，后续 `update_discussion_status` 只更新 meta.json，不会反向更新 index.json。
-
-**建议修复**：`update_discussion_status()` 同时更新 index.json 中的对应条目。
+| 优先级 | 问题 | 位置 | 建议 |
+|--------|------|------|------|
+| P0 | 共识检测仅字符串比较 | mmd_engine.py:213-224 | 需增加语义/主题词级判断 |
+| P0 | 最终报告提取不到共识 | mmd_engine.py:246-250 | 依赖 `_generate_summary` 的 `consensus` 字段，该字段在简化模式下几乎永远为"无" |
+| P0 | feishu_ok 变量名颠倒导致条件反转 | install.py:364-371 | 改回 `needs_fix` 命名，修复条件判断（见 §2.2） |
+| P1 | moderator agent 硬编码 | install.py:24 | 应改为可配置/可发现的 |
+| P1 | 手动修复验证使用旧变量 | install.py:432 | 改用重新读取的 `needs_fix`（见 §2.3） |
+| P1 | storage.path 绝对路径回退 | config.json / install.py:279 | 应改为相对路径 |
+| P1 | SKILL.md 存储路径与实际不一致 | workspace/SKILL.md:279 | 更新为实际目录结构（见 §4） |
+| P2 | 轮次驱动循环 | 无实现 | 需 while 循环驱动多轮 |
+| P2 | cleanup 例外处理 | mmd_engine.py:286 | 需跳过 status!=completed 和 important 标记 |
+| P3 | install.py 步骤编号 | install.py:448-455 | 改为连续编号 |
+| P3 | 动态发现 accountId 碰撞 | install.py:259 | `agent_id[:2]` 可能重复，建议用更长的前缀 |
 
 ---
 
-## 后续测试建议
+## §7 PROGRESS.md 中待确认事项
 
-```
-# 补充：共识检测验收
-python3 mmd_engine.py round <id> 3 '{"A":"反对","B":"反对","C":"反对"}'
-# 预期：check_consensus（字符串一致）= True
+作者在 PROGRESS.md §8.7 提出的 3 个问题：
 
-# cleanup 例外验收
-index.json 中某条 discussion 设 status="active" 且超过清理期限
-cleanup → 应跳过该条
-```
+1. **检测模式默认 auto 是否合适？**
+   - 当前 mmd_engine.py 已无此功能（回退到简单版）。如果后续重新实现，auto 作为默认合理，但需确保 auto 的"先用 fast 判断→不确定再 LLM"逻辑正确。
+
+2. **install.py 预检查严格程度？**
+   - 当前实现走单 agent 配置 → 全局 defaults 两级回退，合理。不用要求每个 agent 显式写。
+
+3. **sessions_spawn 集成方案？**
+   - 建议 SKILL.md 直接调 `sessions_spawn`，然后通过 `python3 mmd_engine.py round ...` 写入，mmd_engine.py 保持纯状态管理。
