@@ -110,19 +110,35 @@ def check_required_agents(config):
 
 
 def check_agent_permissions(config):
-    """检查 agent 权限配置（subagents.allowAgents）"""
+    """检查 agent 权限配置（subagents.allowAgents）
+    
+    优先级：
+    1. 单个 agent 的 subagents.allowAgents（明确配置）
+    2. agents.defaults.subagents.allowAgents（全局默认）
+    """
     agents_list = config.get('agents', {}).get('list', [])
+    defaults = config.get('agents', {}).get('defaults', {})
+    
+    # 全局默认配置
+    global_allow = defaults.get('subagents', {}).get('allowAgents', [])
     
     for agent in agents_list:
         agent_id = agent.get('id')
         if agent_id == MODERATOR_AGENT:
-            subagents = agent.get('subagents', {})
-            allow_agents = subagents.get('allowAgents', [])
-            if not allow_agents:
-                return False, f"❌ {MODERATOR_AGENT} 缺少 subagents.allowAgents 配置，无法调用其他 agent"
-            if allow_agents != ['*'] and '*' not in allow_agents:
-                return False, f"⚠️  {MODERATOR_AGENT} 的 subagents.allowAgents 不是 ['*']，可能无法调用所有 agent"
-            return True, "✅ moderator agent 权限正确（subagents.allowAgents: ['*']）"
+            # 单 agent 明确配置
+            agent_allow = agent.get('subagents', {}).get('allowAgents', [])
+            
+            if agent_allow:
+                # 明确配置了，用它
+                if '*' in agent_allow:
+                    return True, "✅ moderator agent 权限正确（subagents.allowAgents: ['*']）"
+                else:
+                    return False, f"⚠️  {MODERATOR_AGENT} 的 subagents.allowAgents 有限制: {agent_allow}"
+            elif global_allow and '*' in global_allow:
+                # 用全局默认
+                return True, "✅ moderator agent 权限正确（继承全局 defaults subagents）"
+            else:
+                return False, f"❌ {MODERATOR_AGENT} 缺少 subagents.allowAgents 配置（全局默认也无 *）"
     
     return False, f"❌ 未找到 {MODERATOR_AGENT} agent 配置"
 
