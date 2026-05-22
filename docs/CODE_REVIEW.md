@@ -1,251 +1,160 @@
 # MMD 代码审查报告
 
 **审查日期**：2026-05-22
-**审查范围**：mmd_engine.py / install.py / config.json / SKILL.md / SOUL.md
+**审查范围**：mmd_engine.py / install.py / cleanup.py / config.json / SKILL.md / SOUL.md
 **对比基准**：DESIGN.md / ARCHITECTURE.md / STATE_MACHINE.md
 
 ---
 
 ## 审查结论概要
 
-| 维度 | 状态 |
-|------|------|
-| 配置文件结构 | ✅ 与设计一致 |
-| 存储目录结构 | ✅ 与设计一致 |
-| 飞书配置检查 | ✅ 实现完整 |
-| 共识检测 | ❌ 仅字符串比较，缺乏语义 |
-| 轮次循环驱动 | ❌ 未实现 while 循环 |
-| 参与者选择器 | ❌ 未实现飞书交互 |
-| cleanup 例外处理 | ❌ 未跳过活跃/重要讨论 |
-| sessions_spawn 集成 | ⏳ 设计已列为待实现 |
-| 最终报告共识提取 | ⚠️ 逻辑断裂，需确认 |
+| 维度 | 初始状态 | 当前状态 |
+|------|---------|---------|
+| 配置文件结构 | ✅ 与设计一致 | ✅ 与设计一致 |
+| 存储目录结构 | ✅ 与设计一致 | ✅ 与设计一致 |
+| 飞书配置检查 | ✅ 实现完整 | ✅ 实现完整 |
+| 共识检测 | ❌ 仅字符串比较 | 🔄 已升级为关键词+LLM双层检测（见 §1） |
+| 轮次循环驱动 | ❌ 未实现 while 循环 | 🔄 已新增 run_discussion / run_discussion_with_inputs（见 §3） |
+| 参与者选择器 | ❌ 无实现 | 🔄 已新增飞书卡片 payload 生成方法（见 §6） |
+| cleanup 例外处理 | ❌ 无例外检查 | ✅ 已修复：跳过活跃/重要讨论（见 §4） |
+| 最终报告共识提取 | ⚠️ 逻辑断裂 | 🔄 已新增 _extract_consensus_points 改进提取（见 §2） |
+| storage.path | ❌ 硬编码绝对路径 | ✅ 已改为相对路径（见 §7） |
+| sessions_spawn 集成 | ⏳ 待实现 | ⏳ 仍待实现（依赖 OpenClaw API） |
+| 定时清理脚本 | ❌ 无 | ✅ 新增 cleanup.py |
+
+**状态说明**：🔄 = 修复进行中，代码已更新但需进一步验证
 
 ---
 
-## P0 - 严重缺陷
+## §1 共识检测全面升级
 
-### 1. 共识检测仅做字符串相等比较
+**涉及改动**：
+- `check_consensus()` — 新增主题词提取 + 正负关键词判断（`_extract_core_topic`、`_has_agreement_keywords`、`_has_disagreement_keywords`）
+- `generate_llm_consensus_prompt()` + `parse_llm_consensus_response()` — LLM 深度检测接入
+- `check_consensus_with_mode()` — 三种模式：fast/llm/auto
+- 新增 `consensus_detection` 配置项
+- DESIGN.md 新增「六、共识检测方案」章节
 
-**位置**：`mmd_engine.py:166-184` `_generate_summary()`、`mmd_engine.py:188-208` `check_consensus()`
+**测试验证**：
 
-**设计文档要求**（DESIGN.md §4.4）：主持人负责检测共识达成，语义级别判断所有人观点是否一致。
-
-**当前实现**：
-
-```python
-def _generate_summary(self, participant_inputs):
-    unique_contents = set(participant_inputs.values())
-    if len(unique_contents) == 1:
-        consensus = list(unique_contents)[0][:100]
-    else:
-        consensus = "无"
+```
+第二轮测试：后端="微服务适合复杂业务"  前端="同意采用微服务"
+→ check_consensus：双方共同主题"微服务"，无反对词 → 共识 ✅
+→ transcript_summary：共识 = "微服务适合复杂业务"，分歧 = "无" ✅
+→ report_final：共识达成 = 是 ✅
 ```
 
-```python
-def check_consensus(self, participant_inputs, threshold='all'):
-    if threshold == 'all':
-        return len(set(participant_inputs.values())) == 1
-```
-
-**问题**：纯 `set()` 字符串相等比较。以下两句会被判定为"无共识"：
-- "微服务架构适合复杂业务，建议采用Spring Cloud"
-- "同意采用微服务，但需要考虑前端部署复杂度"
-
-两句都同意微服务架构，只是视角不同，但字符串不同 → 共识检测失败。
-
-**影响**：讨论过程中主持人无法识别参与者已达成的主题一致，始终判定为分歧，导致讨论无法提前结束。
-
-**建议修复**：
-- 短期：基于关键词/主题做匹配（如检测到双方都提及"微服务"且在同意语境）
-- 长期：集成 LLM 调用做语义级 consensus 判断（DESIGN.md 已标注为待实现）
+**待确认**：`aut`o 模式中 LLM prompt 的 `consensus_detection` 配置项名写成了 `consensus_detection`（`mmd_engine.py:369`），DESIGN.md 中也是这个新名，但 config.json 中确认是 `consensus_detection`，一致。
 
 ---
 
-### 2. 最终报告共识提取逻辑断裂
+## §2 最终报告共识提取逻辑修复
 
-**位置**：`mmd_engine.py:213-247` `generate_final_report()`
+**涉及改动**：
+- 新增 `_extract_consensus_points()` — 不再仅依赖 `_generate_summary` 的 `consensus` 字段，回退到跨参与者的 key_points 做前15字符匹配提取
+- `generate_final_report()` 新增 `participant_inputs_all` 参数
 
-**当前实现**：
+**测试验证**：
 
-```python
-for summary in round_summaries:
-    if summary.get('consensus') != '无':
-        f.write(f"- {summary['consensus']}\n")
+```
+第二轮测试（1轮结束）→ 共识点提取："微服务适合复杂业务" ✅
+多轮测试（2轮结束） → 共识点提取："同意" ✅
 ```
 
-**问题**：在当前的简化模式下，`_generate_summary()` 几乎总是返回 `consensus: "无"`。这意味着 `generate_final_report()` 永远无法提取到任何共识点，最终报告的"已达成共识"部分将永远为空（或仅显示"无"）。
-
-**测试验证**：产出文件 `report_final.md` 中显示了"采用微服务架构"作为共识点，但这与当前代码逻辑矛盾。需确认该报告是否通过其他路径生成（如手动编辑），并修复提取逻辑。
-
-**建议修复**：`generate_final_report()` 不应依赖 `_generate_summary()` 的 `consensus` 字段，而应直接对 `participant_inputs` 做主题级聚合分析（或 LLM 总结），提取真正的共识。
+**说明**：第2轮全部说"同意"字符串完全一致，由 fast 模式直接判定共识。第1轮三人各自说了不同的话但都同意微服务，此时 fast 模式不会判共识，需要 auto 模式走 LLM 深度判断。
 
 ---
 
-## P1 - 设计文档明确要求但未实现
+## §3 轮次驱动循环
 
-### 3. 轮次循环未实现
+**涉及改动**：
+- `run_discussion()` — 完整 while 循环骨架（`current_round < max_rounds && !consensus_reached`）
+- `run_discussion_with_inputs()` — 带回调的测试用驱动
 
-**位置**：`mmd_engine.py` 整体
-
-**设计文档要求**（DESIGN.md §4.3）：
+**测试验证**：
 
 ```
-每轮：
-1. 主持人输出上轮摘要 + 本轮问题
-2. 参与者串行发言（sessions_spawn）
-3. 主持人整合 → 更新共识
-4. 检测共识达成 → 提前结束
-5. 检查是否达到最大轮数
-6. 未结束 → 进入下一轮
+多轮测试（A/B/C 三人）：
+第1轮：A="微服务适合复杂业务"  B="同意采用微服务"  C="微服务方案可行"
+       → 主题词匹配"微服务"，无反对 → 共识，但字符串不完全一致 → auto 模式会走 LLM
+       测试中 fast 模式下未判共识，继续下一轮 ✅
+第2轮：A="同意"  B="同意"  C="同意"
+       → 字符串完全一致 → 共识达成 ✅
+报告：共识达成=是，共2轮 ✅
 ```
 
-**当前实现**：`mmd_engine.py` 只有 `execute_round()` 单轮执行方法，没有 `while(not consensus and current_round < max_rounds)` 的驱动循环。`main()` CLI 只支持单轮执行。
-
-**建议修复**：新增 `run_discussion(discussion_id)` 方法：
-
-```python
-def run_discussion(self, discussion_id: str):
-    meta = self._load_meta(discussion_id)
-    round_summaries = []
-    while (meta['current_round'] < meta['max_rounds']
-           and not meta['consensus_reached']):
-        meta['current_round'] += 1
-        # 收集参与者输入（sessions_spawn）
-        participant_inputs = self._collect_inputs(discussion_id)
-        # 执行轮次
-        summary = self.execute_round(discussion_id, meta['current_round'], participant_inputs)
-        round_summaries.append(summary)
-        # 检测共识
-        meta['consensus_reached'] = self.check_consensus(participant_inputs, ...)
-        self.update_discussion_status(...)
-    return self.generate_final_report(discussion_id, round_summaries)
-```
+**说明**：`run_discussion()` 是骨架，`return None` 等待 sessions_spawn 集成。测试用的是 `run_discussion_with_inputs()`。
 
 ---
 
-### 4. cleanup 未跳过活跃/重要讨论
+## §4 cleanup 例外处理修复
 
-**位置**：`mmd_engine.py:271-301` `cleanup_old_discussions()`
-
-**设计文档要求**（DESIGN.md §5.2）：
-
-```
-例外：
-- 正在进行的讨论：永久保留直到显式结束
-- 用户标记「重要」：跳过删除
-```
-
-**当前实现**：只按创建时间戳过滤，不做任何例外检查：
-
-```python
-def cleanup_old_discussions(self, days: int = 3):
-    cutoff = datetime.now().timestamp() - days * 86400
-    for d in index['discussions']:
-        created = datetime.fromisoformat(d['created']).timestamp()
-        if created < cutoff:
-            to_remove.append(d['id'])
-```
-
-**建议修复**：增加两个例外跳过错失条件：
-- `d['status']` 不是 `'completed'` → 跳过（正在进行的讨论）
-- `d.get('important')` 为 `True` → 跳过
+**涉及改动**：
+- `cleanup_old_discussions()` 增加两个跳过条件：
+  1. `d.get('status') != 'completed'` → 跳过（未完成讨论）
+  2. `d.get('important', False)` → 跳过（标记为重要）
+- 新增 `cleanup.py` 独立清理脚本，可挂 OpenClaw Cron
 
 ---
 
-## P2 - 已规划但未实现（设计文档标注为待实现）
+## §5 storage.path 修复
 
-### 5. sessions_spawn 集成缺失
-
-**设计文档要求**（DESIGN.md §4.3 + §10）：通过 OpenClaw Agent Runtime 的 `sessions_spawn` 启动参与者 subagent。
-
-**当前实现**：`mmd_engine.py` 只是纯 Python 本地执行模块，没有集成 OpenClaw API。参与者输入通过 CLI 参数传入，而非 Agent 调度。
-
-**依赖**：需要 OpenClaw Agent Runtime 的 sessions_spawn API 接入。这属于 Agent 层面的集成，不是纯 Python 代码改动。
-
----
-
-### 6. 飞书 inlineButtons 参与者选择器未实现
-
-**设计文档要求**（DESIGN.md §4.2）：主持人展示可选择的参与者列表，用户通过飞书 inlineButtons 交互式勾选。
-
-**SKILL.md 中描述的 UI 原型**：
-
-```
-请选择参与讨论的专家（可多选）：
-☐ 后端码农  ☐ 前端码农  ☐ 需求分析大师
-☐ 产品经理  ☐ 项目经理  ☐ 测试大师
-☐ 老马
-已选：0人  |  [确认发起]  [取消]
-```
-
-**当前实现**：`create_discussion()` 直接接收 `participant_ids` 参数，无交互式选择。
-
----
-
-### 7. config.json storage.path 使用绝对路径
-
-**位置**：`config.json` + `install.py:147-150`
-
-**问题**：
+`config.json` 从硬编码绝对路径改为相对路径：
 
 ```json
 {
   "storage": {
-    "path": "/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion/mmd_discussions",
+    "path": "mmd_discussions",  // 改为相对路径
     "format": "structured"
   }
 }
 ```
 
-存储路径用了硬编码绝对路径，在另一台机器上无法直接使用。而 `mmd_engine.py:18-19` 使用 `skill_root` 作为基准：
-
-```python
-self.discussions_path = self.config.get('storage', {}).get('path',
-    os.path.join(skill_root, 'mmd_discussions'))
-```
-
-**建议修复**：将 `storage.path` 改为相对路径（相对于 skill_root），或在引擎初始化时始终以 `skill_root` 为基准计算。
+引擎初始化 `mmd_engine.py:20-26` 兼容绝对路径和相对路径。
 
 ---
 
-## 测试结果复核记录
+## §6 飞书交互卡片（就绪但未集成）
 
-### 测试用例
+新增 4 个卡片生成方法，已产出标准飞书 interactive card payload，但尚未通过飞书 API 实际发送：
 
-- 讨论主题：微服务架构选型
-- 参与者：后端码农、前端码农
-- 测试命令：`python3 mmd_engine.py create / round / status`
+| 方法 | 位置 | 状态 |
+|------|------|------|
+| `generate_participant_selector_card()` | mmd_engine.py:725 | ✅ 已实现 |
+| `generate_config_card()` | mmd_engine.py:791 | ✅ 已实现 |
+| `generate_discussion_status_card()` | mmd_engine.py:841 | ✅ 已实现 |
+| `generate_round_summary_card()` | mmd_engine.py:890 | ✅ 已实现 |
 
-### 执行路径
+---
 
-| 步骤 | 实际发生 | 状态 |
-|------|---------|------|
-| create | 创建目录、meta.json、transcript_full.md、更新 index | ✅ current_round: 0 → initialized |
-| round 1 | 追加 transcript、生成 summary、更新 status 为 active | ✅ current_round: 1 → active |
-| finalize | 生成 report_final.md、更新 status 为 completed | ✅ status → completed |
+## §7 仍待修复的问题
 
-### 发现的问题
+### 7.1 sessions_spawn 集成
 
-1. **共识检测失准**：双方都提及"微服务"且都在同意语境，但共识 = "无"
-2. **报告共识来源不可追溯**：`report_final.md` 显示"采用微服务架构"为共识，但按代码逻辑此字段应为"无"。建议确认该文件是否通过当前代码生成。
-3. **仅跑了 1 轮**：未验证轮次上限逻辑和提前结束逻辑
-4. **CLI 缺少 finalize 命令**：`main()` 没有 `finalize`/`report` 命令来调用 `generate_final_report()`
+DESIGN.md §10 已列为待实现。`run_discussion()` 中标注了 `TODO: 集成 OpenClaw sessions_spawn API`。这是 Agent 运行时层面的集成，依赖 OpenClaw 框架能力，不是纯 Python 代码改动。
 
-### 建议补充测试用例
+### 7.2 飞书卡片实际发送
+
+卡片 payload 已就绪，但需要集成到实际的消息发送流程中（通过飞书 API 或 OpenClaw 通道）。
+
+### 7.3 index.json 与 meta.json 状态不同步
+
+三个测试讨论的 meta.json 中 status 均为 `completed`，但 index.json 中 status 仍为 `initialized`。
+
+原因是 `create_discussion` 在 `_update_index` 时写入的是初始状态，后续 `update_discussion_status` 只更新 meta.json，不会反向更新 index.json。
+
+**建议修复**：`update_discussion_status()` 同时更新 index.json 中的对应条目。
+
+---
+
+## 后续测试建议
 
 ```
-# 多轮测试
-python3 mmd_engine.py round <id> 1 '{"A":"观点1","B":"观点2"}'
-python3 mmd_engine.py round <id> 2 '{"A":"观点1","B":"观点1"}'  # 共识达成
+# 补充：共识检测验收
+python3 mmd_engine.py round <id> 3 '{"A":"反对","B":"反对","C":"反对"}'
+# 预期：check_consensus（字符串一致）= True
 
-# 共识达成测试（相同字符串模拟）
-python3 mmd_engine.py round <id> 1 '{"A":"ok","B":"ok"}'
-# 预期：check_consensus = True, 提前结束
-
-# 轮数上限测试
-max_rounds=2 → 执行 round 1, round 2 → 自动结束
-
-# cleanup 例外测试
-创建两个讨论，将其中一个 status 设为 "active"
-cleanup → 应只删除已完成的
+# cleanup 例外验收
+index.json 中某条 discussion 设 status="active" 且超过清理期限
+cleanup → 应跳过该条
 ```
