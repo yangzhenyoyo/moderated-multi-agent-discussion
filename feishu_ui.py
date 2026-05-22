@@ -68,35 +68,29 @@ def generate_participant_selector_card(topic: str = None) -> dict:
             "content": "**📋 请选择参与讨论的专家（可多选）：**"
         })
     
-    # 复选框选项
-    options = []
+    # 按钮选项（每个参与者一个按钮）
+    button_actions = []
     for p in participants:
-        options.append({
-            "tag": "markdown",
-            "content": f"☐ {p['name']}"
+        button_actions.append({
+            "tag": "button",
+            "text": {"tag": "plain_text", "content": f"☑ {p['name']}"},
+            "type": "default",
+            "value": {"action": "select_participant", "agentId": p['agentId']}
         })
     
-    # 每行2个选项
-    for i in range(0, len(options), 2):
-        row = options[i]
-        if i + 1 < len(options):
-            row = {
+    # 每行2个按钮
+    for i in range(0, len(button_actions), 2):
+        if i + 1 < len(button_actions):
+            elements.append({
                 "tag": "column_set",
                 "flex_mode": "at_least_one",
                 "columns": [
-                    {
-                        "tag": "column",
-                        "width": "stretch",
-                        "elements": [options[i]]
-                    },
-                    {
-                        "tag": "column",
-                        "width": "stretch",
-                        "elements": [options[i + 1]]
-                    }
+                    {"tag": "column", "width": "stretch", "elements": [button_actions[i]]},
+                    {"tag": "column", "width": "stretch", "elements": [button_actions[i + 1]]}
                 ]
-            }
-        elements.append(row)
+            })
+        else:
+            elements.append(button_actions[i])
     
     # 按钮
     elements.append({"tag": "hr"})

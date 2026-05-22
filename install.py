@@ -87,13 +87,17 @@ def check_agents_list(config):
 
 
 def check_moderator_agent(config):
-    """检查讨论主持人 agent 是否配置"""
+    """检查讨论主持人 agent 是否配置
+    
+    注意：目前 moderator agent 名称硬编码为 'discussion-master'
+    后续可通过 openclaw.json 中的 moderatorAgent 字段配置
+    """
     agents_list = config.get('agents', {}).get('list', [])
     agent_ids = [a.get('id') for a in agents_list]
     
     if MODERATOR_AGENT not in agent_ids:
         return False, f"❌ {MODERATOR_AGENT} agent 未配置（需要在 openclaw.json 中添加）"
-    return True, f"✅ {MODERATOR_AGENT} agent 已配置"
+    return True, f"✅ {MODERATOR_AGENT} agent 已配置（硬编码，需手动修改 install.py:24 如果要换 agent）"
 
 
 def check_required_agents(config):
