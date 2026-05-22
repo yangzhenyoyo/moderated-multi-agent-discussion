@@ -288,7 +288,7 @@ def update_config_storage_path(skill_root):
 
 
 def run_preflight_checks():
-    """执行所有预检查"""
+    """执行所有预检查，返回 (ok_items, missing_items)"""
     print("[1/6] 预检查 OpenClaw 配置...")
     print()
     
@@ -303,16 +303,32 @@ def run_preflight_checks():
         ("workspace 目录", lambda: check_agent_workspaces(config)),
     ]
     
-    all_passed = True
+    ok_items = []
+    missing_items = []
+    
     for name, check_fn in checks:
         passed, message = check_fn()
-        status = "✅" if passed else "❌"
-        print(f"   {status} {name}: {message}")
-        if not passed and "❌" in message:
-            all_passed = False
+        if passed:
+            ok_items.append((name, message))
+        else:
+            missing_items.append((name, message))
+    
+    # 打印 OK 项
+    if ok_items:
+        print("  ✅ 已配置:")
+        for name, msg in ok_items:
+            # 提取关键信息
+            print(f"     - {msg}")
+    
+    # 打印 MISSING 项
+    if missing_items:
+        print()
+        print("  ❌ 缺失配置:")
+        for name, msg in missing_items:
+            print(f"     - {msg}")
     
     print()
-    return all_passed
+    return ok_items, missing_items
 
 
 def main():
@@ -323,15 +339,17 @@ def main():
     print()
     
     # Step 1: 预检查
-    if not run_preflight_checks():
+    ok_items, missing_items = run_preflight_checks()
+    
+    if missing_items:
         print("=" * 60)
-        print("  ❌ 预检查未通过，请修复上述问题后重新安装")
+        print("  ⚠️  检测到缺失配置项")
         print("=" * 60)
         print()
-        print("  常见问题：")
-        print("  1. 确保 openclaw.json 中已配置所有需要的 agents")
-        print("  2. 确保 discussion-master 有 subagents.allowAgents: ['*']")
-        print("  3. 确保所有 agent 的 workspace 目录存在")
+        for name, msg in missing_items:
+            print(f"  ❌ {name}: {msg}")
+        print()
+        print("  请修复上述问题后重新运行 install.py")
         print()
         return
     
@@ -343,11 +361,14 @@ def main():
         print(f"   ❌ 读取配置失败: {str(e)}")
         return
     
-    needs_fix, status = check_feishu_capabilities(config)
-    print(f"   {status}")
+    feishu_ok, feishu_status = check_feishu_capabilities(config)
+    if feishu_ok:
+        print("  ✅ 飞书 capabilities 已配置")
+    else:
+        print(f"  ❌ {feishu_status}")
     print()
     
-    if needs_fix:
+    if not feishu_ok:
         print("-" * 60)
         print("  ⚠️  检测到需要配置项")
         print("-" * 60)
@@ -412,7 +433,7 @@ def main():
             print(f"   状态: {status}")
             print()
             
-            if needs_fix:
+            if not feishu_ok:
                 print("⚠️  配置仍未修改，跳过此步骤")
                 print()
         
