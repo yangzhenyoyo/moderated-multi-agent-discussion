@@ -360,14 +360,14 @@ def main():
         print(f"   ❌ 读取配置失败: {str(e)}")
         return
     
-    feishu_ok, feishu_status = check_feishu_capabilities(config)
-    if feishu_ok:
+    needs_fix, feishu_status = check_feishu_capabilities(config)
+    if needs_fix:
         print("  ✅ 飞书 capabilities 已配置")
     else:
         print(f"  ❌ {feishu_status}")
     print()
     
-    if not feishu_ok:
+    if not needs_fix:
         print("-" * 60)
         print("  ⚠️  检测到需要配置项")
         print("-" * 60)
@@ -432,7 +432,7 @@ def main():
             print(f"   状态: {status}")
             print()
             
-            if not feishu_ok:
+            if not needs_fix:
                 print("⚠️  配置仍未修改，跳过此步骤")
                 print()
         

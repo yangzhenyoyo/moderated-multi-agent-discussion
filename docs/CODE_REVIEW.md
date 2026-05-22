@@ -22,10 +22,13 @@
 | cleanup 例外 | ❌ | 无 status/important 跳过逻辑 |
 | storage.path | ❌ 再次回退 | config.json 重新写回了绝对路径 |
 | sessions_spawn | ⏳ | 待实现，依赖 OpenClaw API |
-| moderator agent | ❌ | install.py 硬编码 `discussion-master`（见 §5） |
+| moderator agent | ❌ | install.py 硬编码 `discussion-master`（见 §8） |
 | feishu_ok 变量颠倒（P0） | ❌ | 条件完全反转（见 §2.2） |
 | 手动修复验证用旧变量（P1） | ❌ | 修复后检查旧值而非新结果（见 §2.3） |
 | SKILL.md 存储路径不准 | ❌ | 写 workspace/ 实际在根目录（见 §4） |
+| 参与者选择器不可交互（P0） | ❌ | `☐` 仅为静态字符，非 Feishu checkbox（见 §3.1） |
+| cleanup 在 0 值时崩溃（P0） | ❌ | `None > 0` 抛出 TypeError（见 §5.1） |
+| _get_defaults() 不完整（P1） | ❌ | 缺少 consensus_detection 和 auto_archive_days（见 §6.2） |
 
 ---
 
@@ -160,7 +163,24 @@ elif choice == '2':
 
 5 个卡片生成方法已完全独立。每次调用 `generate_discussion_status_card()` 会新建 `MMDEngine` 实例（`feishu_ui.py:185`），但这是微小性能问题，不是 bug。
 
-### 3.1 动态发现的 participant name 前后不一致
+### 3.1 BUG: 参与者选择器不可交互（P0）
+
+`generate_participant_selector_card()` 用 `☐` Unicode 字符渲染选项列表：
+
+```python
+options.append({
+    "tag": "markdown",
+    "content": f"☐ {p['name']}"
+})
+```
+
+**问题**：Feishu 互动卡片不支持原生 checkbox 组件。`☐` 只是一个 Unicode 字符展示在 markdown 中，用户无法点击勾选。这相当于**静态截图**，无法实现设计文档要求的"用户通过交互按钮勾选"。
+
+**设计文档要求**（DESIGN.md §4.2）：主持人展示可选择的参与者列表，用户通过交互按钮勾选。
+
+**建议方案**：改为逐人确认流程或使用 Feishu 的多选组件（如 button 点选切换选中/未选中状态）。
+
+### 3.2 动态发现的 participant name 前后不一致
 
 `install.py:256` 动态生成参与者时：
 
@@ -178,23 +198,98 @@ participants.append({
 
 ---
 
-## §4 SKILL.md 文档与实际代码不一致
+## §4 SKILL.md 和 SOUL.md 文档与实际代码不一致
 
-SKILL.md §5.1 描述的存储位置：
+### 4.1 存储路径描述错误
 
-```
-workspace/
-├── config.json           # 配置文件
-└── mmd_discussions/       # 讨论记录
-    ├── index.json
-    └── {日期}_{主题}/
-```
+两处文档的存储路径都指向 `workspace/` 目录，但实际文件在项目根目录：
 
-**实际位置**：`config.json` 和 `mmd_discussions/` 都在项目根目录，不在 `workspace/` 下。SKILL.md 需要同步更新。
+| 文件 | 文档声称位置 | 实际位置 |
+|------|-------------|---------|
+| config.json | `workspace/config.json` (SKILL.md, SOUL.md) | `{project_root}/config.json` |
+| mmd_discussions/ | `workspace/mmd_discussions/` (SKILL.md, SOUL.md) | `{project_root}/mmd_discussions/` |
+
+**涉及文件**：
+- `workspace/SKILL.md:279` — §5.1 存储位置
+- `workspace/SOUL.md:115` — 配置位置
+
+### 4.2 SKILL.md 其他需要确认的引用
+
+- §4.1 参与者 Prompt 模板引用 `workspace/config.json`，同上应为根目录
+- §5.1 目录树中把 config.json 放在 workspace/ 下，不对
 
 ---
 
-## §4 迁移兼容性
+## §5 cleanup.py
+
+### 5.1 BUG: auto_archive_days=0 时崩溃（P0）
+
+`cleanup_old_discussions()` 在 days ≤ 0 时返回 `None`：
+
+```python
+def cleanup_old_discussions(self, days: int = 3):
+    if days <= 0:
+        return  # ← 返回 None
+    # ...
+    return len(to_remove)
+```
+
+但 `cleanup.py:35` 调用时直接比较：
+
+```python
+removed_count = engine.cleanup_old_discussions(auto_archive_days)
+if removed_count > 0:  # ← TypeError: None > 0
+```
+
+Python 3 中 `None > 0` 抛出 `TypeError`。
+
+**建议**：将 `return` 改为 `return 0`。
+
+---
+
+## §6 config.json 相关问题
+
+### 6.1 storage.path 再次回退到绝对路径
+
+config.json 中 `storage.path` 被 install.py 写为绝对路径：
+
+```json
+"storage": {
+    "path": "/Users/yangzhen/Desktop/coding-space/.../mmd_discussions"
+}
+```
+
+`install.py:278` 使用 `os.path.join(skill_root, 'mmd_discussions')` 拼接绝对路径，然后完整写入。这导致：
+- config.json 不可跨机器共享（git push 后其他人需要重新 install）
+- `mmd_engine.py` 不再兼容相对路径（之前添加的相对路径判断在回退中已删除）
+
+### 6.2 _get_defaults() 不完整（P1）
+
+config.json 中有 6 个配置项，但 `mmd_engine.py:31-39` 只返回 4 个：
+
+```python
+def _get_defaults(self) -> dict:
+    return {
+        'max_rounds': ...,         # ✅
+        'round_timeout_ms': ...,   # ✅
+        'consensus_threshold': ...,# ✅
+        'summary_style': ...,      # ✅
+        # ❌ 缺少 consensus_detection
+        # ❌ 缺少 auto_archive_days
+    }
+```
+
+`auto_archive_days` 在 `main()` 中被调用时靠 `.get()` 的默认值 3 兜底：
+
+```python
+removed = engine.cleanup_old_discussions(
+    engine._get_defaults().get('auto_archive_days', 3)  # 正好兜底，但非预期
+)
+```
+
+---
+
+## §7 迁移兼容性
 
 | 组件 | 迁移前位置 | 迁移后位置 |
 |------|-----------|-----------|
@@ -208,7 +303,7 @@ workspace/
 
 ---
 
-## §5 硬编码问题
+## §8 硬编码问题
 
 ### 5.1 moderator agent 硬编码
 
@@ -238,17 +333,20 @@ config['storage'] = {
 
 ---
 
-## §6 待修复问题列表
+## §9 待修复问题列表
 
 | 优先级 | 问题 | 位置 | 建议 |
 |--------|------|------|------|
 | P0 | 共识检测仅字符串比较 | mmd_engine.py:213-224 | 需增加语义/主题词级判断 |
 | P0 | 最终报告提取不到共识 | mmd_engine.py:246-250 | 依赖 `_generate_summary` 的 `consensus` 字段，该字段在简化模式下几乎永远为"无" |
 | P0 | feishu_ok 变量名颠倒导致条件反转 | install.py:364-371 | 改回 `needs_fix` 命名，修复条件判断（见 §2.2） |
+| P0 | 参与者选择器不可交互 | feishu_ui.py:46-120 | `☐` 为静态 Unicode 字符，非 Feishu checkbox 组件（见 §3.1） |
+| P0 | cleanup 在 0 值时崩溃 | mmd_engine.py:270 / cleanup.py:35 | `return` 改为 `return 0`（见 §5.1） |
 | P1 | moderator agent 硬编码 | install.py:24 | 应改为可配置/可发现的 |
 | P1 | 手动修复验证使用旧变量 | install.py:432 | 改用重新读取的 `needs_fix`（见 §2.3） |
 | P1 | storage.path 绝对路径回退 | config.json / install.py:279 | 应改为相对路径 |
 | P1 | SKILL.md 存储路径与实际不一致 | workspace/SKILL.md:279 | 更新为实际目录结构（见 §4） |
+| P1 | _get_defaults() 不完整 | mmd_engine.py:31-39 | 补充 consensus_detection 和 auto_archive_days（见 §6.2） |
 | P2 | 轮次驱动循环 | 无实现 | 需 while 循环驱动多轮 |
 | P2 | cleanup 例外处理 | mmd_engine.py:286 | 需跳过 status!=completed 和 important 标记 |
 | P3 | install.py 步骤编号 | install.py:448-455 | 改为连续编号 |
@@ -256,7 +354,7 @@ config['storage'] = {
 
 ---
 
-## §7 PROGRESS.md 中待确认事项
+## §10 PROGRESS.md 中待确认事项
 
 作者在 PROGRESS.md §8.7 提出的 3 个问题：
 
