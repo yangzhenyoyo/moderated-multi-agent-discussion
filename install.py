@@ -22,7 +22,9 @@ BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
 MMD_CONFIG = os.path.expanduser("~/.openclaw/mmd_config.json")
 
 # 主持人 agent
-MODERATOR_AGENT = 'discussion-master'
+# MODERATOR_AGENT 动态从 MMD_CONFIG 读取，不再硬编码
+# 如果 MMD_CONFIG 不存在，使用空字符串让安装流程引导用户选择
+MODERATOR_AGENT = ''
 
 
 def print_banner():
@@ -90,7 +92,7 @@ def check_agents_list(config):
 def check_moderator_agent(config):
     """检查讨论主持人 agent 是否配置
     
-    注意：目前 moderator agent 名称硬编码为 'discussion-master'
+    moderator agent 从 ~/.openclaw/mmd_config.json 读取
     后续可通过 openclaw.json 中的 moderatorAgent 字段配置
     """
     agents_list = config.get('agents', {}).get('list', [])
@@ -356,54 +358,53 @@ def save_mmd_config(config):
     with open(MMD_CONFIG, 'w') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
 
-def discover_moderator_agents(config):
-    """自动发现可能的 moderator agents"""
+def get_feishu_agents(config):
+    """获取配置了飞书的 agents"""
+    feishu_accounts = config.get('channels', {}).get('feishu', {}).get('accounts', {})
     agents_list = config.get('agents', {}).get('list', [])
-    candidates = []
+    
+    feishu_agents = []
     for a in agents_list:
         aid = a.get('id', '')
-        name = a.get('name', '')
-        # 关键字匹配
-        if any(k in aid.lower() or k in name.lower() for k in ['moderator', 'discussion', 'master']):
-            candidates.append(a)
-    return candidates
+        if aid in feishu_accounts:
+            name = a.get('name', 'N/A')
+            feishu_name = feishu_accounts.get(aid, {}).get('name') or name
+            feishu_agents.append({
+                'id': aid,
+                'name': feishu_name,
+                'feishu_name': feishu_accounts.get(aid, {}).get('name', 'N/A')
+            })
+    return feishu_agents
 
 def select_moderator(config):
-    """让用户选择 moderator agent"""
-    candidates = discover_moderator_agents(config)
-    agents_list = config.get('agents', {}).get('list', [])
+    """让用户选择有飞书配置的 moderator agent"""
+    feishu_agents = get_feishu_agents(config)
     
     print()
     print("-" * 60)
-    print("  🔧 选择 Moderator Agent")
+    print("  🔧 选择 Moderator Agent（必须配置飞书）")
     print("-" * 60)
     print()
-    
-    # 显示所有候选（优先显示自动发现的）
-    all_agents = candidates if candidates else agents_list[:5]
-    for i, a in enumerate(all_agents[:10], 1):
-        marker = " ← 自动发现" if a in candidates else ""
-        print(f"  [{i}] {a.get('id')} ({a.get('name', 'N/A')}){marker}")
-    
+    print("  以下 agents 已配置飞书账号，请选择作为主持人：")
     print()
-    print(f"  [0] 使用默认: discussion-master")
+    
+    for i, a in enumerate(feishu_agents, 1):
+        print(f"  [{i}] {a['id']} ({a['feishu_name']})")
+    
     print()
     
     while True:
-        choice = input("请选择 moderator agent [0-10]: ").strip()
+        choice = input("请选择 moderator agent [1-{}]: ".format(len(feishu_agents))).strip()
         if choice == '':
             print("❌ 必须选择 moderator agent，不能为空")
             continue
         try:
-            idx = int(choice)
-            if idx == 0:
-                return 'discussion-master'
-            idx = idx - 1
-            if 0 <= idx < len(all_agents):
-                return all_agents[idx]['id']
+            idx = int(choice) - 1
+            if 0 <= idx < len(feishu_agents):
+                return feishu_agents[idx]['id']
         except ValueError:
             pass
-        print("请输入 0-10 之间的数字")
+        print(f"请输入 1-{len(feishu_agents)} 之间的数字")
     
 def main():
     print_banner()
@@ -563,7 +564,7 @@ def main():
     print("  接下来：")
     print("  1. 重启 Gateway 使飞书配置生效:")
     print("     /Users/yangzhen/.npm-global/bin/openclaw gateway restart")
-    print("  2. 在 OpenClaw 中使用 discussion-master agent 发起讨论")
+    print("  2. 在 OpenClaw 中使用 {mmd_cfg.get('moderator_agent', 'N/A')} agent 发起讨论")
     print()
 
 
