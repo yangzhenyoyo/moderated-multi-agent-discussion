@@ -256,7 +256,7 @@ def update_config_storage_path(skill_root):
                     participants.append({
                         'name': f"{emoji} {name}" if emoji else name,
                         'agentId': agent_id,
-                        'accountId': agent_id[:2]  # 取前2字符作为简写
+                        'accountId': agent_id  # 使用完整 agent_id
                     })
         except Exception:
             participants = []
@@ -274,10 +274,9 @@ def update_config_storage_path(skill_root):
             'participants': participants
         }
     
-    # 更新 storage.path
-    discussions_path = os.path.join(skill_root, 'mmd_discussions')
+    # 更新 storage.path 为相对路径（引擎会基于 skill_root 解析）
     config['storage'] = {
-        'path': discussions_path,
+        'path': 'mmd_discussions',
         'format': 'structured'
     }
     
@@ -445,13 +444,13 @@ def main():
         print()
     
     # Step 3: 设置讨论目录
-    print("[设置] 创建讨论记录目录...")
+    print("[3/6] 创建讨论记录目录...")
     discussions_path = setup_discussions_directory(skill_root)
     print(f"   ✅ 目录已创建: {discussions_path}")
     print()
     
     # Step 4: 更新配置
-    print("[设置] 更新配置文件...")
+    print("[4/6] 更新配置文件...")
     config_path = update_config_storage_path(skill_root)
     print(f"   ✅ 配置已更新: {config_path}")
     print()

@@ -276,9 +276,10 @@ Step 5: 若未结束，进入下一轮
 ### 5.1 存储位置
 
 ```
-workspace/
-├── config.json           # 配置文件
-└── mmd_discussions/       # 讨论记录
+moderated-multi-agent-discussion/
+├── config.json           # 配置文件（与 mmd_engine.py 同目录）
+├── mmd_engine.py         # 核心引擎
+├── mmd_discussions/      # 讨论记录目录
     ├── index.json        # 索引
     └── {日期}_{主题}/    # 单次讨论
         ├── meta.json           # 元信息
