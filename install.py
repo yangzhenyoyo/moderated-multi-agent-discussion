@@ -20,17 +20,6 @@ from datetime import datetime
 OPENCLAW_CONFIG = os.path.expanduser("~/.openclaw/openclaw.json")
 BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
 
-# MMD 需要的参与者 agents
-REQUIRED_AGENTS = [
-    'backend-engineer',
-    'frontend-engineer', 
-    'requirements-analyst',
-    'product-manager',
-    'project-manager',
-    'test-engineer',
-    'musk'
-]
-
 # 主持人 agent
 MODERATOR_AGENT = 'discussion-master'
 
@@ -112,10 +101,12 @@ def check_required_agents(config):
     agents_list = config.get('agents', {}).get('list', [])
     agent_ids = [a.get('id') for a in agents_list]
     
-    missing = [a for a in REQUIRED_AGENTS if a not in agent_ids]
-    if missing:
-        return False, f"❌ 缺少参与者 agents: {', '.join(missing)}"
-    return True, f"✅ 所有 {len(REQUIRED_AGENTS)} 个参与者 agents 已配置"
+    # 排除 moderator 自己
+    available_agents = [a for a in agent_ids if a != MODERATOR_AGENT]
+    
+    if len(available_agents) < 2:
+        return False, f"❌ 参与者 agents 少于 2 个，无法进行讨论"
+    return True, f"✅ {len(available_agents)} 个参与者 agents 可用: {', '.join(available_agents)}"
 
 
 def check_agent_permissions(config):
@@ -127,30 +118,30 @@ def check_agent_permissions(config):
         if agent_id == MODERATOR_AGENT:
             subagents = agent.get('subagents', {})
             allow_agents = subagents.get('allowAgents', [])
+            if not allow_agents:
+                return False, f"❌ {MODERATOR_AGENT} 缺少 subagents.allowAgents 配置，无法调用其他 agent"
             if allow_agents != ['*'] and '*' not in allow_agents:
-                return False, f"⚠️  {MODERATOR_AGENT} 的 subagents.allowAgents 不是 ['*']，可能无法调用其他 agent"
+                return False, f"⚠️  {MODERATOR_AGENT} 的 subagents.allowAgents 不是 ['*']，可能无法调用所有 agent"
             return True, "✅ moderator agent 权限正确（subagents.allowAgents: ['*']）"
     
-    return True, "✅ moderator agent 权限检查通过"
+    return False, f"❌ 未找到 {MODERATOR_AGENT} agent 配置"
 
 
 def check_agent_workspaces(config):
     """检查所有 agents 的 workspace 是否存在"""
     agents_list = config.get('agents', {}).get('list', [])
-    agent_ids = [a.get('id') for a in agents_list]
     
     # 检查 moderator
-    if MODERATOR_AGENT in agent_ids:
-        for agent in agents_list:
-            if agent.get('id') == MODERATOR_AGENT:
-                workspace = agent.get('workspace', '')
-                if not workspace:
-                    return False, f"⚠️  {MODERATOR_AGENT} workspace 为空"
-                if not os.path.exists(workspace):
-                    return False, f"⚠️  {MODERATOR_AGENT} workspace 不存在: {workspace}"
-                return True, f"✅ {MODERATOR_AGENT} workspace 存在"
+    for agent in agents_list:
+        if agent.get('id') == MODERATOR_AGENT:
+            workspace = agent.get('workspace', '')
+            if not workspace:
+                return False, f"⚠️  {MODERATOR_AGENT} workspace 为空"
+            if not os.path.exists(workspace):
+                return False, f"⚠️  {MODERATOR_AGENT} workspace 不存在: {workspace}"
+            return True, f"✅ {MODERATOR_AGENT} workspace 存在"
     
-    return True, "✅ workspace 检查通过"
+    return False, f"❌ 未找到 {MODERATOR_AGENT} agent"
 
 
 def check_feishu_capabilities(config):
@@ -234,24 +225,37 @@ def update_config_storage_path(skill_root):
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
     else:
+        # 从 openclaw.json 动态获取 agents 列表
+        try:
+            with open(OPENCLAW_CONFIG, 'r') as f:
+                openclaw_config = json.load(f)
+            agents_list = openclaw_config.get('agents', {}).get('list', [])
+            # 排除 moderator 自己
+            participants = []
+            for agent in agents_list:
+                agent_id = agent.get('id')
+                if agent_id and agent_id != MODERATOR_AGENT:
+                    name = agent.get('name', agent_id)
+                    emoji = agent.get('identity', {}).get('emoji', '')
+                    participants.append({
+                        'name': f"{emoji} {name}" if emoji else name,
+                        'agentId': agent_id,
+                        'accountId': agent_id[:2]  # 取前2字符作为简写
+                    })
+        except Exception:
+            participants = []
+        
         # 创建默认配置
         config = {
             'defaults': {
                 'max_rounds': {'value': 5, 'description': '最大讨论轮数', 'range': [1, 10], 'type': 'integer'},
                 'round_timeout_ms': {'value': 120000, 'description': '单轮超时时间（毫秒）', 'range': [30000, 600000], 'type': 'integer'},
                 'consensus_threshold': {'value': 'all', 'description': '共识达成条件', 'options': ['all', 'majority'], 'type': 'enum'},
+                'consensus_detection': {'value': 'auto', 'description': '共识检测模式（fast/llm/auto）', 'options': ['fast', 'llm', 'auto'], 'type': 'enum'},
                 'summary_style': {'value': 'brief', 'description': '摘要风格', 'options': ['brief', 'detailed'], 'type': 'enum'},
                 'auto_archive_days': {'value': 3, 'description': '自动清理天数（0=禁用）', 'range': [0, 365], 'type': 'integer'}
             },
-            'participants': [
-                {'name': '后端码农', 'agentId': 'backend-engineer', 'accountId': 'be'},
-                {'name': '前端码农', 'agentId': 'frontend-engineer', 'accountId': 'fe'},
-                {'name': '需求分析大师', 'agentId': 'requirements-analyst', 'accountId': 'ra'},
-                {'name': '产品经理', 'agentId': 'product-manager', 'accountId': 'pm'},
-                {'name': '项目经理', 'agentId': 'project-manager', 'accountId': 'pmgr'},
-                {'name': '测试大师', 'agentId': 'test-engineer', 'accountId': 'qa'},
-                {'name': '老马', 'agentId': 'musk', 'accountId': 'musk'}
-            ]
+            'participants': participants
         }
     
     # 更新 storage.path
