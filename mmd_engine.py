@@ -119,6 +119,21 @@ class MMDEngine:
         
         with open(meta_path, 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
+        
+        # 同时更新 index.json
+        index_path = os.path.join(self.discussions_path, 'index.json')
+        with open(index_path, 'r', encoding='utf-8') as f:
+            index = json.load(f)
+        
+        for d in index['discussions']:
+            if d['id'] == discussion_id:
+                d['status'] = status
+                if consensus_reached is not None:
+                    d['consensus_reached'] = consensus_reached
+                break
+        
+        with open(index_path, 'w', encoding='utf-8') as f:
+            json.dump(index, f, indent=2, ensure_ascii=False)
     
     # ==================== 轮次执行 ====================
     

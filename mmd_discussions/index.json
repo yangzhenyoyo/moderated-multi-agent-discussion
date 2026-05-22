@@ -19,8 +19,9 @@
         "后端",
         "前端"
       ],
-      "status": "initialized",
-      "path": "2026-05-22_144837_第二轮测试"
+      "status": "active",
+      "path": "2026-05-22_144837_第二轮测试",
+      "consensus_reached": true
     },
     {
       "id": "2026-05-22_144930_多轮测试",

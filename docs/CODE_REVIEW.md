@@ -21,6 +21,7 @@
 | storage.path | ❌ 硬编码绝对路径 | ✅ 已改为相对路径（见 §7） |
 | sessions_spawn 集成 | ⏳ 待实现 | ⏳ 仍待实现（依赖 OpenClaw API） |
 | 定时清理脚本 | ❌ 无 | ✅ 新增 cleanup.py |
+| 飞书卡片方法重复 | ❌ 无（新增发现） | ❌ mmd_engine.py 残留与 feishu_ui.py 重复（见 §7.3） |
 
 **状态说明**：🔄 = 修复进行中，代码已更新但需进一步验证
 
@@ -114,16 +115,17 @@
 
 ---
 
-## §6 飞书交互卡片（就绪但未集成）
+## §6 飞书交互卡片（已抽离为独立模块）
 
-新增 4 个卡片生成方法，已产出标准飞书 interactive card payload，但尚未通过飞书 API 实际发送：
+已从 `mmd_engine.py` 抽离为独立模块 `feishu_ui.py`，包含 5 个卡片生成方法：
 
 | 方法 | 位置 | 状态 |
 |------|------|------|
-| `generate_participant_selector_card()` | mmd_engine.py:725 | ✅ 已实现 |
-| `generate_config_card()` | mmd_engine.py:791 | ✅ 已实现 |
-| `generate_discussion_status_card()` | mmd_engine.py:841 | ✅ 已实现 |
-| `generate_round_summary_card()` | mmd_engine.py:890 | ✅ 已实现 |
+| `generate_participant_selector_card()` | feishu_ui.py:45 | ✅ 已实现 |
+| `generate_config_card()` | feishu_ui.py:124 | ✅ 已实现 |
+| `generate_discussion_status_card()` | feishu_ui.py:173 | ✅ 已实现 |
+| `generate_round_summary_card()` | feishu_ui.py:226 | ✅ 已实现 |
+| `generate_final_report_card()` | feishu_ui.py:267 | ✅ 已实现 |
 
 ---
 
@@ -137,7 +139,20 @@ DESIGN.md §10 已列为待实现。`run_discussion()` 中标注了 `TODO: 集�
 
 卡片 payload 已就绪，但需要集成到实际的消息发送流程中（通过飞书 API 或 OpenClaw 通道）。
 
-### 7.3 index.json 与 meta.json 状态不同步
+### 7.3 飞书卡片方法重复（mmd_engine.py 残留 vs feishu_ui.py）
+
+`feishu_ui.py` 已独立为模块，但 `mmd_engine.py` 末尾（行 723-931）仍保留了相同功能的卡片生成方法，未删除。两套代码逻辑有差异：
+
+| 对比项 | mmd_engine.py（应删除） | feishu_ui.py（应保留） |
+|--------|------------------------|----------------------|
+| 参与者布局 | 纯文字 `☐` 每行3个 | column_set 每行2个 |
+| `generate_final_report_card()` | ❌ 没有该方法 | ✅ 有 |
+| 配置读取 | 通过 MMDEngine 实例 | 直接读 config.json |
+| 独立性 | 耦合在 MMDEngine 类中 | 独立模块，import 即用 |
+
+**建议修复**：删除 `mmd_engine.py` 末尾的 5 个飞书卡片方法（`generate_participant_selector_card`、`generate_config_card`、`generate_discussion_status_card`、`generate_round_summary_card` 以及 `generate_final_report_card` 如果存在），统一由 `feishu_ui.py` 提供。
+
+### 7.4 index.json 与 meta.json 状态不同步
 
 三个测试讨论的 meta.json 中 status 均为 `completed`，但 index.json 中 status 仍为 `initialized`。
 
