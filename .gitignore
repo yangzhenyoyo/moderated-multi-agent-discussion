@@ -1,0 +1,21 @@
+# MMD 测试数据
+mmd_discussions/*
+!mmd_discussions/index.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# macOS
+.DS_Store
+
+# 测试文件
+test/
+*.test.*

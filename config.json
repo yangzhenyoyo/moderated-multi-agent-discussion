@@ -1,0 +1,90 @@
+{
+  "defaults": {
+    "max_rounds": {
+      "value": 5,
+      "description": "最大讨论轮数",
+      "range": [
+        1,
+        10
+      ],
+      "type": "integer"
+    },
+    "round_timeout_ms": {
+      "value": 120000,
+      "description": "单轮超时时间（毫秒）",
+      "range": [
+        30000,
+        600000
+      ],
+      "type": "integer"
+    },
+    "consensus_threshold": {
+      "value": "all",
+      "description": "共识达成条件",
+      "options": [
+        "all",
+        "majority"
+      ],
+      "type": "enum"
+    },
+    "summary_style": {
+      "value": "brief",
+      "description": "摘要风格",
+      "options": [
+        "brief",
+        "detailed"
+      ],
+      "type": "enum"
+    },
+    "auto_archive_days": {
+      "value": 3,
+      "description": "自动清理天数（0=禁用）",
+      "range": [
+        0,
+        365
+      ],
+      "type": "integer"
+    }
+  },
+  "storage": {
+    "path": "/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion/mmd_discussions",
+    "format": "structured"
+  },
+  "participants": [
+    {
+      "name": "后端码农",
+      "agentId": "backend-engineer",
+      "accountId": "be"
+    },
+    {
+      "name": "前端码农",
+      "agentId": "frontend-engineer",
+      "accountId": "fe"
+    },
+    {
+      "name": "需求分析大师",
+      "agentId": "requirements-analyst",
+      "accountId": "ra"
+    },
+    {
+      "name": "产品经理",
+      "agentId": "product-manager",
+      "accountId": "pm"
+    },
+    {
+      "name": "项目经理",
+      "agentId": "project-manager",
+      "accountId": "pmgr"
+    },
+    {
+      "name": "测试大师",
+      "agentId": "test-engineer",
+      "accountId": "qa"
+    },
+    {
+      "name": "老马",
+      "agentId": "musk",
+      "accountId": "musk"
+    }
+  ]
+}
