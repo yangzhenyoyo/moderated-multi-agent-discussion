@@ -165,3 +165,55 @@ python3 install.py
 ---
 
 **Reporter**：请查看 `docs/CODE_REVIEW.md` 获取原始审查报告，`docs/DESIGN.md` 获取完整设计文档。
+---
+
+## 八、关键决策记录（与 reviewer 对齐）
+
+### 8.1 共识检测模式选择
+
+用户可选择检测模式，默认 `auto`：
+
+| 模式 | 准确率 | LLM 调用 | 说明 |
+|------|--------|---------|------|
+| `fast` | ~80% | 0 | 关键词匹配，极快 |
+| `auto` | ~90% | ~20% | 默认，先 fast 后 LLM |
+| `llm` | ~95% | 100% | 纯 LLM 判断 |
+
+**auto 模式逻辑**：fast 结果明确（共识/非共识）直接返回；不确定才调用 LLM。
+
+### 8.2 Agent 权限配置
+
+- **全局默认值**：`agents.defaults.subagents.allowAgents: ["*"]`
+- **单个 agent**：可选择显式配置或继承全局默认值
+- **install.py 检查逻辑**：优先检查单个 agent 配置，无则继承全局 defaults
+
+### 8.3 install.py 动态获取 agents
+
+- 从 `openclaw.json` 的 `agents.list` 动态获取所有 agent ID 和名称
+- 参与者列表自动排除 moderator 自己（discussion-master）
+- 自动拼接 emoji + name 作为显示名
+
+### 8.4 飞书 capabilities
+
+- `channels.feishu.capabilities: ["inlineButtons"]` 影响飞书按钮交互
+- install.py 检测到缺失时会提示用户配置或自动修复
+- 当前 openclaw.json.bak 中无此配置，需手动添加或通过 install.py 自动修复
+
+### 8.5 存储路径
+
+- `config.json` 中 `storage.path` 使用相对路径 `"mmd_discussions"`
+- 引擎初始化时基于 `skill_root` 解析为绝对路径
+- 兼容绝对路径（如果配置中明确写了绝对路径）
+
+### 8.6 sessions_spawn 集成
+
+- **状态**：待实现
+- **依赖**：OpenClaw Agent Runtime 的 sessions_spawn API
+- **当前方案**：主持人 agent 的 SKILL.md 中描述了轮次控制算法，需要集成 mmd_engine.py 的状态管理
+- **限制**：调用方必须是 discussion-master agent，且有 `subagents.allowAgents` 权限
+
+### 8.7 待 reviewer 确认事项
+
+1. **检测模式默认 auto 是否合适**？还是应该默认 fast 更省 token？
+2. **install.py 预检查的严格程度**：当前只要有全局 defaults 就通过，是否需要要求单个 agent 明确配置？
+3. **sessions_spawn 集成方案**：是让 SKILL.md 自己调用，还是通过某种方式集成 mmd_engine.py？
