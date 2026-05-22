@@ -22,7 +22,7 @@
 | cleanup 例外 | ✅ | 跳过 status!=completed 和 important 标记 |
 | storage.path | ✅ | 已改为相对路径 `mmd_discussions` |
 | sessions_spawn | ⏳ | 待实现，依赖 OpenClaw API |
-| moderator agent | ❌ | install.py 硬编码 `discussion-master`（见 §8） |
+| moderator agent | ✅ 已修复（配置化） | 用户安装时从飞书配置的 agents 中选择，保存到 `~/.openclaw/mmd_config.json` |
 | feishu_ok 变量颠倒（P0） | ✅ | 已重命名为 `needs_fix` |
 | 手动修复验证用旧变量（P1） | ✅ | 已改为使用新读取的 `needs_fix` |
 | SKILL.md 存储路径不准 | ✅ | 已修正为根目录结构 |
@@ -236,19 +236,21 @@ return {
 
 ## §8 硬编码问题
 
-### 8.1 moderator agent 硬编码（唯一剩余未修复项）
+### 8.1 moderator agent ✅ 已修复（可配置）
 
-`install.py:24`：
+从硬编码改为安装时用户选择：
 
 ```python
-MODERATOR_AGENT = 'discussion-master'
+# install.py:22
+MMD_CONFIG = os.path.expanduser("~/.openclaw/mmd_config.json")
 ```
 
-该变量被 5 个函数引用（`check_moderator_agent`、`check_required_agents`、`check_agent_permissions`、`check_agent_workspaces`、`update_config_storage_path`），排除参与者和检查权限时都依赖于此。
+- `select_moderator()` 列出所有配置了飞书的 agents 供用户选择
+- 选择结果持久化到 `~/.openclaw/mmd_config.json`
+- 预检查函数通过全局变量 `MODERATOR_AGENT` 使用选中值
+- 已有配置时支持确认或更换
 
-**问题**：如果用户换了一个 moderator agent（名称不是 `discussion-master`），install.py 的预检查会出错，参与者列表也会错误地包含 moderator。
-
-**建议**：从 openclaw.json 的某个位置读取（如通过约定的字段标记哪个 agent 是 moderator），或在 install.py 执行时让用户选择/确认。
+**遗留风险**：要求 moderator agent 必须配置飞书账号，否则选择列表为空。
 
 ---
 
@@ -261,7 +263,7 @@ MODERATOR_AGENT = 'discussion-master'
 | P0 | feishu_ok 变量名颠倒导致条件反转 | install.py:367 | ✅ 改为 `needs_fix` |
 | P0 | 参与者选择器不可交互 | feishu_ui.py:71-93 | ✅ 改为 Feishu button |
 | P0 | cleanup 在 0 值时崩溃 | mmd_engine.py:558 | ✅ `return` 改为 `return 0` |
-| P1 | moderator agent 硬编码 | install.py:24 | ❌ 仍为 `discussion-master` |
+| P1 | moderator agent 硬编码 | install.py:24 | ✅ 安装时用户选择，持久化到 mmd_config.json |
 | P1 | 手动修复验证使用旧变量 | install.py:439 | ✅ 改用新 `needs_fix` |
 | P1 | storage.path 绝对路径回退 | config.json / mmd_engine.py:19-26 | ✅ 相对路径 + 兼容绝对路径 |
 | P1 | SKILL.md 存储路径与实际不一致 | workspace/SKILL.md:279-289 | ✅ 已修正 |
@@ -270,7 +272,7 @@ MODERATOR_AGENT = 'discussion-master'
 | P2 | cleanup 例外处理 | mmd_engine.py:572-578 | ✅ 跳过 status!=completed 和 important |
 | P3 | install.py 步骤编号 | install.py:451,457 | ✅ 已连续 |
 | P3 | 动态发现 accountId 碰撞 | install.py:263 | ✅ 使用完整 agent_id |
-| — | sessions_spawn 集成 | — | ⏳ 需 OpenClaw Runtime 支持 |
+| P1 | sessions_spawn 集成 | — | ⏳ 需 OpenClaw Runtime 支持 |
 
 ---
 
@@ -295,13 +297,13 @@ MODERATOR_AGENT = 'discussion-master'
 
 以下为 reviewer 提出的待处理项中**选择不处理**或**认为不是问题**的项目：
 
-### 11.1 （仍待修复）moderator agent 硬编码
+### 11.1 P1 - moderator agent 硬编码 ✅ 已修复
 
 **问题**：install.py:24 硬编码 `MODERATOR_AGENT = 'discussion-master'`
 
-**当前状态**：❌ 未修复
+**修复**：改为安装时用户选择有飞书配置的 agent，持久化到 `~/.openclaw/mmd_config.json`。
 
-**建议**：从 openclaw.json 中通过约定的字段（如 `moderatorAgent`）读取，或在 install.py 执行时让用户选择。
+**遗留风险**：要求 moderator 必须有飞书账号，否则选择列表为空。
 
 ### 11.2 P2 - sessions_spawn 集成
 

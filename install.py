@@ -100,7 +100,7 @@ def check_moderator_agent(config):
     
     if MODERATOR_AGENT not in agent_ids:
         return False, f"❌ {MODERATOR_AGENT} agent 未配置（需要在 openclaw.json 中添加）"
-    return True, f"✅ {MODERATOR_AGENT} agent 已配置（硬编码，需手动修改 install.py:24 如果要换 agent）"
+    return True, f"✅ {MODERATOR_AGENT} agent 已配置（从 {MMD_CONFIG} 读取）"
 
 
 def check_required_agents(config):
@@ -423,19 +423,23 @@ def main():
         return
     print()
     
-    # Step 0: 选择 moderator agent（必须先完成）
+    # Step 0: 选择/确认 moderator agent
     print("[0/6] 配置 Moderator Agent...")
-    moderator_agent = select_moderator(config)
-    print(f"   ✅ 已选择: {moderator_agent}")
-    print()
-    
-    # 保存到 MMD 系统配置
-    mmd_cfg = load_mmd_config()
-    mmd_cfg['moderator_agent'] = moderator_agent
-    save_mmd_config(mmd_cfg)
-    print(f"   ✅ 已保存配置到: {MMD_CONFIG}")
-    print()
-    
+    global MODERATOR_AGENT
+    existing_mmd = load_mmd_config()
+    if existing_mmd.get('moderator_agent'):
+        MODERATOR_AGENT = existing_mmd['moderator_agent']
+        print(f"   ✅ 已有配置: {MODERATOR_AGENT}")
+        choice = input("  是否更换 Moderator Agent？[y/N]: ").strip().lower()
+        if choice == 'y':
+            MODERATOR_AGENT = select_moderator(config)
+            save_mmd_config({'moderator_agent': MODERATOR_AGENT})
+        print(f"   ✅ 使用: {MODERATOR_AGENT}")
+    else:
+        MODERATOR_AGENT = select_moderator(config)
+        save_mmd_config({'moderator_agent': MODERATOR_AGENT})
+        print(f"   ✅ 已选择: {MODERATOR_AGENT}")
+
     # Step 1: 预检查
     ok_items, missing_items = run_preflight_checks()
     
@@ -564,7 +568,7 @@ def main():
     print("  接下来：")
     print("  1. 重启 Gateway 使飞书配置生效:")
     print("     /Users/yangzhen/.npm-global/bin/openclaw gateway restart")
-    print("  2. 在 OpenClaw 中使用 {mmd_cfg.get('moderator_agent', 'N/A')} agent 发起讨论")
+    print(f"  2. 在 OpenClaw 中使用 {MODERATOR_AGENT} agent 发起讨论")
     print()
 
 

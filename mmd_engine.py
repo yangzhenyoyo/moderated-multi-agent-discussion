@@ -35,6 +35,14 @@ class MMDEngine:
         """获取参与者列表"""
         return self.config.get('participants', [])
     
+    def _get_participant_name(self, agent_id: str) -> str:
+        """根据 agentId 获取中文名称"""
+        participants = self._get_participants()
+        for p in participants:
+            if p.get('agentId') == agent_id:
+                return p.get('name', agent_id)
+        return agent_id  # 默认返回 id
+    
     def _get_defaults(self) -> dict:
         """获取默认配置"""
         defaults = self.config.get('defaults', {})
@@ -84,7 +92,7 @@ class MMDEngine:
         with open(transcript_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论记录：{topic}\n\n")
             f.write(f"创建时间：{meta['created']}\n")
-            f.write(f"参与者：{', '.join(participant_ids)}\n\n")
+            f.write(f"参与者：{', '.join([self._get_participant_name(pid) for pid in participant_ids])}\n\n")
             f.write("---\n\n")
         
         # 更新 index
@@ -212,7 +220,7 @@ class MMDEngine:
         return {
             'consensus': consensus,
             'divergence': divergence,
-            'key_points': {pid: content[:100] for pid, content in participant_inputs.items()}
+            'key_points': {self._get_participant_name(pid): content[:100] for pid, content in participant_inputs.items()}
         }
     
     # ==================== 共识检测 ====================
@@ -315,7 +323,7 @@ class MMDEngine:
         Returns:
             str: LLM 判断用的 prompt
         """
-        inputs_text = '\n'.join([f"{k}: {v}" for k, v in participant_inputs.items()])
+        inputs_text = '\n'.join([f"{self._get_participant_name(k)}: {v}" for k, v in participant_inputs.items()])
         
         return f"""判断以下讨论参与者是否达成共识：
 
