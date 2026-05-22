@@ -112,8 +112,8 @@
 
 ## 配置位置
 
-- 配置文件：`workspace/config.json`
-- 讨论记录：`workspace/mmd_discussions/`
+- 配置文件：`config.json`（与技能根目录同级）
+- 讨论记录：`mmd_discussions/`（与技能根目录同级）
 - 备份文件：`~/.openclaw/backup/`
 
 ---

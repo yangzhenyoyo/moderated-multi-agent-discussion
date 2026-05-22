@@ -19,6 +19,7 @@ from datetime import datetime
 # 路径配置
 OPENCLAW_CONFIG = os.path.expanduser("~/.openclaw/openclaw.json")
 BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
+MMD_CONFIG = os.path.expanduser("~/.openclaw/mmd_config.json")
 
 # 主持人 agent
 MODERATOR_AGENT = 'discussion-master'
@@ -241,6 +242,10 @@ def update_config_storage_path(skill_root):
     """更新 config.json 中的 storage.path"""
     config_path = os.path.join(skill_root, 'config.json')
     
+    # 从 MMD_CONFIG 读取 moderator agent
+    mmd_cfg = load_mmd_config()
+    moderator = mmd_cfg.get('moderator_agent', 'discussion-master')
+    
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
@@ -254,7 +259,7 @@ def update_config_storage_path(skill_root):
             participants = []
             for agent in agents_list:
                 agent_id = agent.get('id')
-                if agent_id and agent_id != MODERATOR_AGENT:
+                if agent_id and agent_id != moderator:
                     name = agent.get('name', agent_id)
                     emoji = agent.get('identity', {}).get('emoji', '')
                     participants.append({
@@ -334,11 +339,81 @@ def run_preflight_checks():
     return ok_items, missing_items
 
 
+def load_mmd_config():
+    """加载 MMD 系统配置"""
+    if os.path.exists(MMD_CONFIG):
+        with open(MMD_CONFIG, 'r') as f:
+            return json.load(f)
+    return {}
+
+def save_mmd_config(config):
+    """保存 MMD 系统配置"""
+    with open(MMD_CONFIG, 'w') as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+
+def discover_moderator_agents(config):
+    """自动发现可能的 moderator agents"""
+    agents_list = config.get('agents', {}).get('list', [])
+    candidates = []
+    for a in agents_list:
+        aid = a.get('id', '')
+        name = a.get('name', '')
+        # 关键字匹配
+        if any(k in aid.lower() or k in name.lower() for k in ['moderator', 'discussion', 'master']):
+            candidates.append(a)
+    return candidates
+
+def select_moderator(config):
+    """让用户选择 moderator agent"""
+    candidates = discover_moderator_agents(config)
+    agents_list = config.get('agents', {}).get('list', [])
+    
+    print()
+    print("-" * 60)
+    print("  🔧 选择 Moderator Agent")
+    print("-" * 60)
+    print()
+    
+    # 显示所有候选（优先显示自动发现的）
+    all_agents = candidates if candidates else agents_list[:5]
+    for i, a in enumerate(all_agents[:10], 1):
+        marker = " ← 自动发现" if a in candidates else ""
+        print(f"  [{i}] {a.get('id')} ({a.get('name', 'N/A')}){marker}")
+    
+    print()
+    print(f"  [0] 使用默认: discussion-master")
+    print()
+    
+    while True:
+        choice = input("请选择 moderator agent [0-10，默认 0]: ").strip()
+        if choice == '' or choice == '0':
+            return 'discussion-master'
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(all_agents):
+                return all_agents[idx]['id']
+        except ValueError:
+            pass
+        print("请输入 0-10 之间的数字")
+    
 def main():
     print_banner()
     
     skill_root = get_skill_root()
     print(f"[INFO] Skill 安装路径: {skill_root}")
+    print()
+    
+    # Step 0: 选择 moderator agent
+    print("[0/6] 配置 Moderator Agent...")
+    moderator_agent = select_moderator(config)
+    print(f"   ✅ 已选择: {moderator_agent}")
+    print()
+    
+    # 保存到 MMD 系统配置
+    mmd_cfg = load_mmd_config()
+    mmd_cfg['moderator_agent'] = moderator_agent
+    save_mmd_config(mmd_cfg)
+    print(f"   ✅ 已保存配置到: {MMD_CONFIG}")
     print()
     
     # Step 1: 预检查
