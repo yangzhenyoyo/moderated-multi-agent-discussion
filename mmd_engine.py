@@ -276,6 +276,80 @@ class MMDEngine:
             return False
         return False
     
+
+    def generate_llm_consensus_prompt(self, participant_inputs: dict) -> str:
+        """
+        生成 LLM 共识判断的 Prompt
+        
+        由主持人的 agent 自行调用其 LLM 进行语义级判断。
+        Agent 调用 LLM 后，将结果传入 parse_llm_consensus_response() 进行解析。
+        
+        使用方式（主持人的 agent 中）：
+        ```python
+        prompt = engine.generate_llm_consensus_prompt(participant_inputs)
+        # Agent 调用自己的 LLM
+        # LLM 返回判断结果
+        result = engine.parse_llm_consensus_response(llm_output)
+        ```
+        
+        Args:
+            participant_inputs: {participant_id: 发言内容}
+        
+        Returns:
+            str: LLM 判断用的 prompt
+        """
+        inputs_text = '\n'.join([f"{k}: {v}" for k, v in participant_inputs.items()])
+        
+        return f"""判断以下讨论参与者是否达成共识：
+
+{inputs_text}
+
+请分析并简短回答：
+1. 参与者是否在讨论同一主题？
+2. 是否存在实质性的同意或反对？
+3. 是否达成共识？
+
+回复格式（只回复以下格式之一）：
+- 如果达成共识：CONSENSUS｜<共识内容简短描述>
+- 如果未达成共识：NO_CONSENSUS｜<分歧点简短描述>"""
+
+    def parse_llm_consensus_response(self, llm_output: str) -> dict:
+        """
+        解析 LLM 返回的共识判断结果
+        
+        Args:
+            llm_output: LLM 的原始输出
+        
+        Returns:
+            dict: {
+                'consensus_reached': bool,
+                'content': str,  # 共识内容或分歧描述
+                'reasoning': str  # 原始 LLM 输出
+            }
+        """
+        llm_output = llm_output.strip()
+        
+        if llm_output.startswith('CONSENSUS｜'):
+            return {
+                'consensus_reached': True,
+                'content': llm_output.replace('CONSENSUS｜', ''),
+                'reasoning': llm_output
+            }
+        elif llm_output.startswith('NO_CONSENSUS｜'):
+            return {
+                'consensus_reached': False,
+                'content': llm_output.replace('NO_CONSENSUS｜', ''),
+                'reasoning': llm_output
+            }
+        else:
+            # 解析失败，保守返回未达成共识
+            return {
+                'consensus_reached': False,
+                'content': llm_output,
+                'reasoning': llm_output
+            }
+
+
     # ==================== 最终报告 ====================
     
     def _extract_consensus_points(self, round_summaries: List[dict]) -> List[str]:
