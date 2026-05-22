@@ -15,8 +15,15 @@ class MMDEngine:
     def __init__(self, skill_root: str):
         self.skill_root = skill_root
         self.config = self._load_config()
-        self.discussions_path = self.config.get('storage', {}).get('path', 
-            os.path.join(skill_root, 'mmd_discussions'))
+        
+        # 使用相对路径（兼容绝对路径）
+        storage_path = self.config.get('storage', {}).get('path')
+        if storage_path and os.path.isabs(storage_path):
+            # 绝对路径，直接使用
+            self.discussions_path = storage_path
+        else:
+            # 相对路径，基于 skill_root 计算
+            self.discussions_path = os.path.join(skill_root, 'mmd_discussions')
         
     def _load_config(self) -> dict:
         """加载配置文件"""
@@ -164,18 +171,26 @@ class MMDEngine:
         return summary
     
     def _generate_summary(self, participant_inputs: dict) -> dict:
-        """生成轮次摘要（简化版，实际应该调用 LLM）"""
-        all_content = ' '.join(participant_inputs.values())
+        """生成轮次摘要（基于关键词分析）"""
+        if not participant_inputs:
+            return {'consensus': '暂无', 'divergence': '暂无', 'key_points': {}}
         
-        # 简化逻辑：检测是否一致
-        unique_contents = set(participant_inputs.values())
+        # 使用改进的共识检测
+        has_consensus = self.check_consensus(participant_inputs, 'all')
         
-        if len(unique_contents) == 1:
-            consensus = list(unique_contents)[0][:100]
+        if has_consensus:
+            # 提取共同观点的核心
+            values = list(participant_inputs.values())
+            consensus = values[0][:100] if values else '共识内容'
             divergence = "无"
         else:
             consensus = "无"
-            divergence = "存在分歧，需要继续讨论"
+            # 检查是否有明显的分歧
+            any_neg = any(self._has_disagreement_keywords(v) for v in participant_inputs.values())
+            if any_neg:
+                divergence = "存在分歧，需要进一步讨论"
+            else:
+                divergence = "存在观点差异，需要继续讨论"
         
         return {
             'consensus': consensus,
@@ -185,19 +200,72 @@ class MMDEngine:
     
     # ==================== 共识检测 ====================
     
+    def _extract_key_phrases(self, text: str) -> set:
+        """提取关键词短语（简化版）"""
+        # 常见同意/反对词
+        positive_words = {'同意', '支持', '赞成', '适合', '采用', '好', '建议', '可以', '同意采用', '倾向'}
+        negative_words = {'反对', '拒绝', '不适合', '不建议', '不好', '反对采用', '不倾向'}
+        
+        words = set(text)  # 简化：按字符检测
+        return words
+    
+    def _has_agreement_keywords(self, text: str) -> bool:
+        """检测是否包含同意类关键词"""
+        positive_indicators = ['同意', '支持', '赞成', '适合', '采用', '好', '建议', '可以', '倾向']
+        text_lower = text.lower()
+        return any(ind in text_lower for ind in positive_indicators)
+    
+    def _has_disagreement_keywords(self, text: str) -> bool:
+        """检测是否包含反对类关键词"""
+        negative_indicators = ['反对', '拒绝', '不适合', '不建议', '不好', '不倾向', '不行', '不可']
+        text_lower = text.lower()
+        return any(ind in text_lower for ind in negative_indicators)
+    
+    def _extract_core_topic(self, text: str) -> str:
+        """提取核心主题词（基于关键词匹配）"""
+        # 提取关键词列表（简化版）
+        text_lower = text.lower()
+        # 常见主题词
+        topics = ['微服务', '单体', '架构', '前端', '后端', '数据库', '云', '部署', '服务', '模块']
+        found = [t for t in topics if t in text_lower]
+        return ','.join(found) if found else text[:10]  # 如果没找到关键词，用前10字符
+    
+    def _get_common_topics(self, topic_lists: List[str]) -> set:
+        """获取所有参与者共同提到的主题"""
+        # topic_lists 是每个参与者的主题字符串列表
+        sets = [set(t.split(',')) for t in topic_lists if t]
+        if not sets:
+            return set()
+        common = sets[0]
+        for s in sets[1:]:
+            common &= s  # 取交集
+        return common
+    
     def check_consensus(self, participant_inputs: dict, threshold: str = 'all') -> bool:
         """
-        检测共识
-        
-        Args:
-            participant_inputs: {participant_id: 发言内容}
-            threshold: 'all' 或 'majority'
-        
-        Returns:
-            是否达成共识
+        检测共识（基于关键词和语义分析）
         """
+        if not participant_inputs:
+            return False
+        
+        values = list(participant_inputs.values())
+        
         if threshold == 'all':
-            return len(set(participant_inputs.values())) == 1
+            # 方案1：字符串完全相同
+            if len(set(values)) == 1:
+                return True
+            
+            # 方案2：提取主题词，检查是否有共同主题
+            topics = [self._extract_core_topic(v) for v in values]
+            common_topics = self._get_common_topics(topics)
+            if common_topics:
+                # 有共同主题，再检查是否有反对意见
+                any_negative = any(self._has_disagreement_keywords(v) for v in values)
+                if not any_negative:
+                    return True
+            
+            return False
+            
         elif threshold == 'majority':
             # 多数一致
             values = list(participant_inputs.values())
@@ -210,8 +278,40 @@ class MMDEngine:
     
     # ==================== 最终报告 ====================
     
+    def _extract_consensus_points(self, round_summaries: List[dict]) -> List[str]:
+        """提取共识点（改进版：从摘要中提取真正的共识）"""
+        # 检查每一轮的共识记录
+        consensus_points = []
+        for summary in round_summaries:
+            consensus = summary.get('consensus', '')
+            if consensus and consensus != '无' and consensus != '暂无':
+                consensus_points.append(consensus)
+        
+        # 如果没有记录，尝试从 key_points 中提取共同观点
+        if not consensus_points:
+            all_points = {}
+            for summary in round_summaries:
+                for pid, point in summary.get('key_points', {}).items():
+                    if pid not in all_points:
+                        all_points[pid] = []
+                    all_points[pid].append(point)
+            
+            # 找出共同主题（简化版）
+            if len(all_points) >= 2:
+                first_points = list(all_points.values())[0]
+                # 检查其他人的观点是否与第一个人有共同主题
+                for pts in list(all_points.values())[1:]:
+                    for p1 in first_points:
+                        for p2 in pts:
+                            if p1[:15] == p2[:15]:  # 前15字符相同
+                                consensus_points.append(p1[:50])
+                                break
+        
+        return list(set(consensus_points))  # 去重
+    
     def generate_final_report(self, discussion_id: str, 
-                              round_summaries: List[dict]) -> str:
+                              round_summaries: List[dict],
+                              participant_inputs_all: List[dict] = None) -> str:
         """生成最终报告"""
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         meta_path = os.path.join(disc_dir, 'meta.json')
@@ -225,21 +325,34 @@ class MMDEngine:
             f.write(f"## 基本信息\n")
             f.write(f"- 讨论时间：{meta['created']}\n")
             f.write(f"- 参与者：{', '.join(meta['participants'])}\n")
-            f.write(f"- 轮数：{meta['current_round']}\n\n")
+            f.write(f"- 轮数：{meta['current_round']}\n")
+            f.write(f"- 共识达成：{'是' if meta.get('consensus_reached') else '否'}\n\n")
             
             f.write(f"## 已达成共识\n")
-            for summary in round_summaries:
-                if summary.get('consensus') != '无':
-                    f.write(f"- {summary['consensus']}\n")
-            if not any(s.get('consensus') != '无' for s in round_summaries):
+            consensus_pts = self._extract_consensus_points(round_summaries)
+            if consensus_pts:
+                for cp in consensus_pts:
+                    f.write(f"- {cp}\n")
+            else:
                 f.write("无\n")
             f.write("\n")
             
             f.write(f"## 分歧点\n")
-            f.write(f"{round_summaries[-1].get('divergence', '无')}\n\n")
+            if round_summaries:
+                last_div = round_summaries[-1].get('divergence', '无')
+                if last_div != '无':
+                    f.write(f"{last_div}\n")
+                else:
+                    f.write("无\n")
+            else:
+                f.write("无\n")
+            f.write("\n")
             
             f.write(f"## 主持人评议\n")
-            f.write("请用户根据以上信息做出最终裁决。\n")
+            if meta.get('consensus_reached'):
+                f.write("所有参与者已达成共识，建议采用共识方案。\n")
+            else:
+                f.write("未达成完全共识，请用户根据以上信息做出最终裁决。\n")
         
         # 更新状态
         self.update_discussion_status(discussion_id, 'completed')
@@ -269,36 +382,141 @@ class MMDEngine:
             json.dump(index, f, indent=2, ensure_ascii=False)
     
     def cleanup_old_discussions(self, days: int = 3):
-        """清理旧讨论"""
+        """清理旧讨论（跳过活跃和重要的）"""
         if days <= 0:
-            return
-        
+            return 0
+
         cutoff = datetime.now().timestamp() - days * 86400
-        
+
         index_path = os.path.join(self.discussions_path, 'index.json')
         with open(index_path, 'r', encoding='utf-8') as f:
             index = json.load(f)
-        
+
+
         to_remove = []
         for d in index['discussions']:
             created = datetime.fromisoformat(d['created']).timestamp()
-            if created < cutoff:
-                to_remove.append(d['id'])
-        
+            if created >= cutoff:
+                continue  # 未超过清理期限
+
+            # 跳过正在进行的讨论
+            if d.get('status') != 'completed':
+                continue
+
+            # 跳过标记为重要的讨论
+            if d.get('important', False):
+                continue
+
+            to_remove.append(d['id'])
+
         for rid in to_remove:
-            # 删除目录
             disc_path = os.path.join(self.discussions_path, rid)
             if os.path.exists(disc_path):
-                import shutil
                 shutil.rmtree(disc_path)
-            
-            # 从 index 移除
+
             index['discussions'] = [d for d in index['discussions'] if d['id'] != rid]
-        
+
+
         with open(index_path, 'w', encoding='utf-8') as f:
             json.dump(index, f, indent=2, ensure_ascii=False)
-        
+
         return len(to_remove)
+
+
+    # ==================== 主驱动循环 ====================
+    
+    def run_discussion(self, discussion_id: str) -> str:
+        """
+        运行完整讨论（多轮循环）
+        
+        流程：
+        1. 加载讨论元数据
+        2. while (未达轮数上限 且 未达成共识):
+           - 收集参与者输入（sessions_spawn 调用）
+           - 执行轮次
+           - 检测共识
+           - 更新状态
+        3. 生成最终报告
+        """
+        disc_dir = os.path.join(self.discussions_path, discussion_id)
+        meta_path = os.path.join(disc_dir, 'meta.json')
+        
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+        
+        round_summaries = []
+        threshold = self._get_defaults().get('consensus_threshold', 'all')
+        
+        while (meta['current_round'] < meta['max_rounds'] 
+               and not meta.get('consensus_reached')):
+            meta['current_round'] += 1
+            
+            # 注意：这里需要调用 sessions_spawn 获取参与者输入
+            # 当前版本需要外部传入 participant_inputs
+            # TODO: 集成 OpenClaw sessions_spawn API
+            
+            # 临时返回，等待外部提供输入
+            self.update_discussion_status(discussion_id, 'waiting_input', 
+                                          current_round=meta['current_round'])
+            return None
+        
+        # 生成最终报告
+        self.update_discussion_status(discussion_id, 'completed')
+        report_path = self.generate_final_report(discussion_id, round_summaries)
+        
+        return report_path
+    
+    def run_discussion_with_inputs(self, discussion_id: str, 
+                                    get_input_fn=None) -> str:
+        """
+        带输入收集的讨论运行（用于测试）
+        
+        Args:
+            discussion_id: 讨论ID
+            get_input_fn: 获取参与者输入的函数，接受 round_num，返回 dict
+        """
+        disc_dir = os.path.join(self.discussions_path, discussion_id)
+        meta_path = os.path.join(disc_dir, 'meta.json')
+        
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+        
+        round_summaries = []
+        threshold = self._get_defaults().get('consensus_threshold', 'all')
+        
+        while (meta['current_round'] < meta['max_rounds'] 
+               and not meta.get('consensus_reached')):
+            meta['current_round'] += 1
+            
+            # 通过回调获取输入（测试用）
+            if get_input_fn:
+                participant_inputs = get_input_fn(meta['current_round'])
+            else:
+                participant_inputs = {}
+            
+            # 执行轮次
+            summary = self.execute_round(discussion_id, meta['current_round'], participant_inputs)
+            round_summaries.append(summary)
+            
+            # 检测共识
+            meta['consensus_reached'] = self.check_consensus(participant_inputs, threshold)
+            
+            # 更新状态
+            self.update_discussion_status(
+                discussion_id, 
+                'active',
+                current_round=meta['current_round'],
+                consensus_reached=meta['consensus_reached']
+            )
+            
+            if meta['consensus_reached']:
+                break
+        
+        # 生成最终报告
+        self.update_discussion_status(discussion_id, 'completed')
+        report_path = self.generate_final_report(discussion_id, round_summaries)
+        
+        return report_path
 
 
 # ==================== 主入口（测试用） ====================

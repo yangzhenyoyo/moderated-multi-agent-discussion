@@ -47,7 +47,7 @@
     }
   },
   "storage": {
-    "path": "/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion/mmd_discussions",
+    "path": "mmd_discussions",
     "format": "structured"
   },
   "participants": [
