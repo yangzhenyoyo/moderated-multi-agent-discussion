@@ -13,7 +13,6 @@ MMD 技能安装脚本
 import json
 import os
 import shutil
-import glob
 from datetime import datetime
 
 # 路径配置
@@ -219,7 +218,7 @@ def print_manual_instructions():
     print("3. 保存文件")
     print()
     print("4. 重启 Gateway:")
-    print("   /Users/yangzhen/.npm-global/bin/openclaw gateway restart")
+    print("   openclaw gateway restart")
     print()
     print("-" * 60)
 
@@ -379,7 +378,18 @@ def get_feishu_agents(config):
 def select_moderator(config):
     """让用户选择有飞书配置的 moderator agent"""
     feishu_agents = get_feishu_agents(config)
-    
+
+    if not feishu_agents:
+        print()
+        print("-" * 60)
+        print("  ❌ 未找到配置飞书的 agent")
+        print("-" * 60)
+        print()
+        print("  没有 agent 配置了飞书账号，无法选择 Moderator。")
+        print("  请先为至少一个 agent 配置飞书账号后重试。")
+        print()
+        return None
+
     print()
     print("-" * 60)
     print("  🔧 选择 Moderator Agent（必须配置飞书）")
@@ -387,12 +397,12 @@ def select_moderator(config):
     print()
     print("  以下 agents 已配置飞书账号，请选择作为主持人：")
     print()
-    
+
     for i, a in enumerate(feishu_agents, 1):
         print(f"  [{i}] {a['id']} ({a['feishu_name']})")
-    
+
     print()
-    
+
     while True:
         choice = input("请选择 moderator agent [1-{}]: ".format(len(feishu_agents))).strip()
         if choice == '':
@@ -433,10 +443,14 @@ def main():
         choice = input("  是否更换 Moderator Agent？[y/N]: ").strip().lower()
         if choice == 'y':
             MODERATOR_AGENT = select_moderator(config)
+            if not MODERATOR_AGENT:
+                return
             save_mmd_config({'moderator_agent': MODERATOR_AGENT})
         print(f"   ✅ 使用: {MODERATOR_AGENT}")
     else:
         MODERATOR_AGENT = select_moderator(config)
+        if not MODERATOR_AGENT:
+            return
         save_mmd_config({'moderator_agent': MODERATOR_AGENT})
         print(f"   ✅ 已选择: {MODERATOR_AGENT}")
 
@@ -464,13 +478,13 @@ def main():
         return
     
     needs_fix, feishu_status = check_feishu_capabilities(config)
-    if needs_fix:
+    if not needs_fix:
         print("  ✅ 飞书 capabilities 已配置")
     else:
         print(f"  ❌ {feishu_status}")
     print()
-    
-    if not needs_fix:
+
+    if needs_fix:
         print("-" * 60)
         print("  ⚠️  检测到需要配置项")
         print("-" * 60)
@@ -535,7 +549,7 @@ def main():
             print(f"   状态: {status}")
             print()
             
-            if not needs_fix:
+            if needs_fix:
                 print("⚠️  配置仍未修改，跳过此步骤")
                 print()
         
@@ -567,7 +581,7 @@ def main():
     print()
     print("  接下来：")
     print("  1. 重启 Gateway 使飞书配置生效:")
-    print("     /Users/yangzhen/.npm-global/bin/openclaw gateway restart")
+    print("     openclaw gateway restart")
     print(f"  2. 在 OpenClaw 中使用 {MODERATOR_AGENT} agent 发起讨论")
     print()
 

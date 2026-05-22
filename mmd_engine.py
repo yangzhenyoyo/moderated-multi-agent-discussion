@@ -103,8 +103,11 @@ class MMDEngine:
     def _update_index(self, discussion_id: str, meta: dict):
         """更新讨论索引"""
         index_path = os.path.join(self.discussions_path, 'index.json')
-        with open(index_path, 'r', encoding='utf-8') as f:
-            index = json.load(f)
+        if os.path.exists(index_path):
+            with open(index_path, 'r', encoding='utf-8') as f:
+                index = json.load(f)
+        else:
+            index = {'discussions': []}
         
         index['discussions'].append({
             'id': discussion_id,
@@ -139,6 +142,8 @@ class MMDEngine:
         
         # 同步更新 index.json
         index_path = os.path.join(self.discussions_path, 'index.json')
+        if not os.path.exists(index_path):
+            return
         with open(index_path, 'r', encoding='utf-8') as f:
             index = json.load(f)
         
@@ -199,9 +204,11 @@ class MMDEngine:
         """生成轮次摘要（基于关键词分析）"""
         if not participant_inputs:
             return {'consensus': '暂无', 'divergence': '暂无', 'key_points': {}}
-        
-        # 使用改进的共识检测
-        has_consensus = self.check_consensus(participant_inputs, 'all')
+
+        # 使用配置的共识检测模式
+        detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+        consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
+        has_consensus = consensus_result.get('consensus_reached', False)
         
         if has_consensus:
             # 提取共同观点的核心
@@ -224,21 +231,6 @@ class MMDEngine:
         }
     
     # ==================== 共识检测 ====================
-    
-    def _extract_key_phrases(self, text: str) -> set:
-        """提取关键词短语（简化版）"""
-        # 常见同意/反对词
-        positive_words = {'同意', '支持', '赞成', '适合', '采用', '好', '建议', '可以', '同意采用', '倾向'}
-        negative_words = {'反对', '拒绝', '不适合', '不建议', '不好', '反对采用', '不倾向'}
-        
-        words = set(text)  # 简化：按字符检测
-        return words
-    
-    def _has_agreement_keywords(self, text: str) -> bool:
-        """检测是否包含同意类关键词"""
-        positive_indicators = ['同意', '支持', '赞成', '适合', '采用', '好', '建议', '可以', '倾向']
-        text_lower = text.lower()
-        return any(ind in text_lower for ind in positive_indicators)
     
     def _has_disagreement_keywords(self, text: str) -> bool:
         """检测是否包含反对类关键词"""
@@ -503,7 +495,7 @@ class MMDEngine:
             f.write(f"# 讨论报告：{meta['topic']}\n\n")
             f.write(f"## 基本信息\n")
             f.write(f"- 讨论时间：{meta['created']}\n")
-            f.write(f"- 参与者：{', '.join(meta['participants'])}\n")
+            f.write(f"- 参与者：{', '.join([self._get_participant_name(pid) for pid in meta['participants']])}\n")
             f.write(f"- 轮数：{meta['current_round']}\n")
             f.write(f"- 共识达成：{'是' if meta.get('consensus_reached') else '否'}\n\n")
             
@@ -626,20 +618,20 @@ class MMDEngine:
         round_summaries = []
         threshold = self._get_defaults().get('consensus_threshold', 'all')
         
-        while (meta['current_round'] < meta['max_rounds'] 
+        while (meta['current_round'] < meta['max_rounds']
                and not meta.get('consensus_reached')):
             meta['current_round'] += 1
-            
+
             # 注意：这里需要调用 sessions_spawn 获取参与者输入
             # 当前版本需要外部传入 participant_inputs
             # TODO: 集成 OpenClaw sessions_spawn API
-            
-            # 临时返回，等待外部提供输入
-            self.update_discussion_status(discussion_id, 'waiting_input', 
+
+            # 暂无可收集的输入，跳过本轮
+            self.update_discussion_status(discussion_id, 'waiting_input',
                                           current_round=meta['current_round'])
-            return None
-        
-        # 生成最终报告
+            break
+
+        # 生成最终报告（即使轮次未完成也生成已有摘要）
         self.update_discussion_status(discussion_id, 'completed')
         report_path = self.generate_final_report(discussion_id, round_summaries)
         

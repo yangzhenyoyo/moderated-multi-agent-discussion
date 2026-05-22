@@ -20,7 +20,7 @@ MMD (Moderated Multi-Agent Discussion) is a multi-agent discussion protocol buil
 
 ```bash
 # Install skill (creates directories, initializes index)
-cd /Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion
+cd ~/projects/moderated-multi-agent-discussion
 python3 install.py
 
 # Test MMD engine directly

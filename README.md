@@ -2,7 +2,7 @@
 
 **项目名称**：MMD (Moderated Multi-Agent Discussion)
 
-**项目路径**：`/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion`
+**项目路径**：`~/projects/moderated-multi-agent-discussion`
 
 ---
 
@@ -43,7 +43,7 @@ MMD 是一个基于 OpenClaw 的多 Agent 讨论协议，通过 AI 主持人（M
 
 ```bash
 # 1. 进入项目目录
-cd /Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion
+cd ~/projects/moderated-multi-agent-discussion
 
 # 2. 执行安装脚本
 python3 install.py
@@ -59,7 +59,7 @@ python3 install.py
 
 ```bash
 # 创建符号链接
-ln -sf /Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion ~/.openclaw/skills/mmd
+ln -sf ~/projects/moderated-multi-agent-discussion ~/.openclaw/skills/mmd
 
 # 验证
 ls -la ~/.openclaw/skills/
@@ -72,7 +72,7 @@ ls -la ~/.openclaw/skills/
 clawhub login
 
 # 2. 发布 Skill
-cd /Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion
+cd ~/projects/moderated-multi-agent-discussion
 clawhub publish .
 
 # 3. 安装
@@ -109,7 +109,7 @@ moderated-multi-agent-discussion/
 ### 1. 安装技能
 
 ```bash
-cd /Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion
+cd ~/projects/moderated-multi-agent-discussion
 python3 install.py
 ```
 
@@ -130,7 +130,7 @@ python3 install.py
 ### 3. 重启 Gateway
 
 ```bash
-/Users/yangzhen/.npm-global/bin/openclaw gateway restart
+openclaw gateway restart
 ```
 
 ### 4. 发起讨论

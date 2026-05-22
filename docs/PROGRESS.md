@@ -1,7 +1,7 @@
 # MMD 项目进展报告
 
 **更新日期**：2026-05-22
-**项目路径**：`/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion`
+**项目路径**：`~/projects/moderated-multi-agent-discussion`
 
 ---
 

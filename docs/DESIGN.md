@@ -1,7 +1,7 @@
 # MMD 项目设计文档
 
 **项目名称**：MMD (Moderated Multi-Agent Discussion)
-**项目路径**：`/Users/yangzhen/Desktop/coding-space/moderated-multi-agent-discussion`
+**项目路径**：`~/projects/moderated-multi-agent-discussion`
 **讨论日期**：2026-05-22
 **参与角色**：用户 + 架构师
 
