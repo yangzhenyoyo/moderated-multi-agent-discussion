@@ -349,6 +349,86 @@ class MMDEngine:
                 'reasoning': llm_output
             }
 
+    def check_consensus_with_mode(self, participant_inputs: dict, 
+                                   mode: str = None) -> dict:
+        """
+        根据配置的检测模式执行共识检测
+        
+        Args:
+            participant_inputs: {participant_id: 发言内容}
+            mode: 检测模式 ('fast', 'llm', 'auto')，默认从配置读取
+        
+        Returns:
+            dict: {
+                'consensus_reached': bool,
+                'detection_mode': str,
+                'content': str,  # 共识内容或分歧描述
+            }
+        """
+        if mode is None:
+            mode = self._get_defaults().get('consensus_detection', 'auto')
+        
+        if mode == 'fast':
+            # 只用快速检测
+            result = self.check_consensus(participant_inputs, 'all')
+            return {
+                'consensus_reached': result,
+                'detection_mode': 'fast',
+                'content': '共识' if result else '未共识'
+            }
+        
+        elif mode == 'llm':
+            # 只用 LLM 检测（需要 agent 调用后传入结果）
+            # 这里只生成 prompt，实际判断由 agent 执行
+            prompt = self.generate_llm_consensus_prompt(participant_inputs)
+            return {
+                'consensus_reached': False,  # 占位，agent 会替换
+                'detection_mode': 'llm',
+                'prompt': prompt,
+                'content': '需LLM判断'
+            }
+        
+        elif mode == 'auto':
+            # 先用 fast，结果明确直接返回，不确定再用 llm
+            fast_result = self.check_consensus(participant_inputs, 'all')
+            
+            # 如果 fast 结果明确（确定共识或不共识），直接返回
+            values = list(participant_inputs.values())
+            unique_contents = set(values)
+            
+            # 完全相同 或 完全不同（无共同主题）→ 明确
+            if len(unique_contents) == 1:
+                return {
+                    'consensus_reached': True,
+                    'detection_mode': 'auto',
+                    'content': '共识（完全一致）'
+                }
+            
+            # 检查是否有共同主题
+            topics = [self._extract_core_topic(v) for v in values]
+            common_topics = self._get_common_topics(topics)
+            any_negative = any(self._has_disagreement_keywords(v) for v in values)
+            
+            if not common_topics or any_negative:
+                # 无共同主题 或 有反对 → 明确不是共识
+                return {
+                    'consensus_reached': False,
+                    'detection_mode': 'auto',
+                    'content': '未共识（主题不同或存在反对）'
+                }
+            
+            # 有共同主题但无反对 → 不确定，需要 LLM
+            prompt = self.generate_llm_consensus_prompt(participant_inputs)
+            return {
+                'consensus_reached': False,  # 占位，agent 会替换
+                'detection_mode': 'auto',
+                'prompt': prompt,
+                'content': '需LLM深度判断'
+            }
+        
+        # 默认 fallback 到 fast
+        return self.check_consensus_with_mode(participant_inputs, 'fast')
+
 
     # ==================== 最终报告 ====================
     

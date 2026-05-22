@@ -27,6 +27,16 @@
       ],
       "type": "enum"
     },
+    "consensus_detection": {
+      "value": "auto",
+      "description": "共识检测模式（fast快速检测省token/llm深度检测更准确/auto智能判断）",
+      "options": [
+        "fast",
+        "llm",
+        "auto"
+      ],
+      "type": "enum"
+    },
     "summary_style": {
       "value": "brief",
       "description": "摘要风格",
