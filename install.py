@@ -4,19 +4,36 @@ MMD 技能安装脚本
 执行方式: python3 install.py
 
 安装流程：
-1. 检测飞书 capabilities 配置
-2. 创建讨论记录目录
-3. 初始化 config.json 和 index.json
+1. 预检查 OpenClaw 配置（agent列表、权限、workspace）
+2. 检测飞书 capabilities 配置
+3. 创建讨论记录目录
+4. 初始化 config.json 和 index.json
 """
 
 import json
 import os
 import shutil
+import glob
 from datetime import datetime
 
 # 路径配置
 OPENCLAW_CONFIG = os.path.expanduser("~/.openclaw/openclaw.json")
 BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
+
+# MMD 需要的参与者 agents
+REQUIRED_AGENTS = [
+    'backend-engineer',
+    'frontend-engineer', 
+    'requirements-analyst',
+    'product-manager',
+    'project-manager',
+    'test-engineer',
+    'musk'
+]
+
+# 主持人 agent
+MODERATOR_AGENT = 'discussion-master'
+
 
 def print_banner():
     print("=" * 60)
@@ -24,19 +41,23 @@ def print_banner():
     print("=" * 60)
     print()
 
+
 def get_skill_root():
     """获取 Skill 安装根目录（install.py 所在目录）"""
     return os.path.dirname(os.path.abspath(__file__))
+
 
 def load_openclaw_config():
     """加载 OpenClaw 配置"""
     with open(OPENCLAW_CONFIG, 'r') as f:
         return json.load(f)
 
+
 def save_openclaw_config(config):
     """保存 OpenClaw 配置"""
     with open(OPENCLAW_CONFIG, 'w') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
+
 
 def backup_file(filepath):
     """备份文件"""
@@ -47,20 +68,122 @@ def backup_file(filepath):
     shutil.copy2(filepath, backup_path)
     return backup_path
 
+
+# ==================== 预检查 ====================
+
+def check_openclaw_config():
+    """检查 OpenClaw 配置文件是否存在"""
+    if not os.path.exists(OPENCLAW_CONFIG):
+        return False, f"❌ OpenClaw 配置文件不存在: {OPENCLAW_CONFIG}"
+    return True, "✅ OpenClaw 配置文件存在"
+
+
+def check_openclaw_config_format():
+    """检查 OpenClaw 配置格式是否正确"""
+    try:
+        config = load_openclaw_config()
+        return True, "✅ 配置格式正确"
+    except json.JSONDecodeError as e:
+        return False, f"❌ 配置格式错误: {str(e)}"
+    except Exception as e:
+        return False, f"❌ 读取配置失败: {str(e)}"
+
+
+def check_agents_list(config):
+    """检查 agents.list 是否配置"""
+    agents_list = config.get('agents', {}).get('list', [])
+    if not agents_list:
+        return False, "❌ agents.list 为空或未配置"
+    return True, f"✅ agents.list 存在（{len(agents_list)} 个 agents）"
+
+
+def check_moderator_agent(config):
+    """检查讨论主持人 agent 是否配置"""
+    agents_list = config.get('agents', {}).get('list', [])
+    agent_ids = [a.get('id') for a in agents_list]
+    
+    if MODERATOR_AGENT not in agent_ids:
+        return False, f"❌ {MODERATOR_AGENT} agent 未配置（需要在 openclaw.json 中添加）"
+    return True, f"✅ {MODERATOR_AGENT} agent 已配置"
+
+
+def check_required_agents(config):
+    """检查 MMD 需要的参与者 agents 是否都配置"""
+    agents_list = config.get('agents', {}).get('list', [])
+    agent_ids = [a.get('id') for a in agents_list]
+    
+    missing = [a for a in REQUIRED_AGENTS if a not in agent_ids]
+    if missing:
+        return False, f"❌ 缺少参与者 agents: {', '.join(missing)}"
+    return True, f"✅ 所有 {len(REQUIRED_AGENTS)} 个参与者 agents 已配置"
+
+
+def check_agent_permissions(config):
+    """检查 agent 权限配置（subagents.allowAgents）"""
+    agents_list = config.get('agents', {}).get('list', [])
+    
+    for agent in agents_list:
+        agent_id = agent.get('id')
+        if agent_id == MODERATOR_AGENT:
+            subagents = agent.get('subagents', {})
+            allow_agents = subagents.get('allowAgents', [])
+            if allow_agents != ['*'] and '*' not in allow_agents:
+                return False, f"⚠️  {MODERATOR_AGENT} 的 subagents.allowAgents 不是 ['*']，可能无法调用其他 agent"
+            return True, "✅ moderator agent 权限正确（subagents.allowAgents: ['*']）"
+    
+    return True, "✅ moderator agent 权限检查通过"
+
+
+def check_agent_workspaces(config):
+    """检查所有 agents 的 workspace 是否存在"""
+    agents_list = config.get('agents', {}).get('list', [])
+    agent_ids = [a.get('id') for a in agents_list]
+    
+    # 检查 moderator
+    if MODERATOR_AGENT in agent_ids:
+        for agent in agents_list:
+            if agent.get('id') == MODERATOR_AGENT:
+                workspace = agent.get('workspace', '')
+                if not workspace:
+                    return False, f"⚠️  {MODERATOR_AGENT} workspace 为空"
+                if not os.path.exists(workspace):
+                    return False, f"⚠️  {MODERATOR_AGENT} workspace 不存在: {workspace}"
+                return True, f"✅ {MODERATOR_AGENT} workspace 存在"
+    
+    return True, "✅ workspace 检查通过"
+
+
 def check_feishu_capabilities(config):
     """检查飞书 capabilities 配置"""
     feishu = config.get('channels', {}).get('feishu', {})
     caps = feishu.get('capabilities', [])
     
     if 'inlineButtons' in caps:
-        return False, "已配置"
-    return True, "未配置"
+        return False, "✅ 飞书 capabilities 已配置"
+    return True, "⚠️  飞书 capabilities 缺少 inlineButtons"
+
 
 def auto_fix_feishu_capabilities(config):
     """自动修复飞书 capabilities 配置"""
     feishu = config.get('channels', {}).get('feishu', {})
     feishu['capabilities'] = ['inlineButtons']
     return config
+
+
+def verify_feishu_capabilities():
+    """验证飞书 capabilities 配置"""
+    try:
+        with open(OPENCLAW_CONFIG, 'r') as f:
+            config = json.load(f)
+        feishu = config.get('channels', {}).get('feishu', {})
+        caps = feishu.get('capabilities', [])
+        
+        if 'inlineButtons' in caps:
+            return True, "✅ 飞书 capabilities 验证通过"
+        return False, "❌ 飞书 capabilities 未包含 inlineButtons"
+    except Exception as e:
+        return False, f"❌ 验证失败：{str(e)}"
+
 
 def print_manual_instructions():
     """打印手动操作指南"""
@@ -86,19 +209,6 @@ def print_manual_instructions():
     print()
     print("-" * 60)
 
-def verify_feishu_capabilities():
-    """验证飞书 capabilities 配置"""
-    try:
-        with open(OPENCLAW_CONFIG, 'r') as f:
-            config = json.load(f)
-        feishu = config.get('channels', {}).get('feishu', {})
-        caps = feishu.get('capabilities', [])
-        
-        if 'inlineButtons' in caps:
-            return True, "验证通过：capabilities 已正确配置"
-        return False, "验证失败：capabilities 未包含 inlineButtons"
-    except Exception as e:
-        return False, f"验证失败：{str(e)}"
 
 def setup_discussions_directory(skill_root):
     """创建讨论记录目录并初始化"""
@@ -114,6 +224,7 @@ def setup_discussions_directory(skill_root):
             json.dump({'discussions': []}, f, indent=2, ensure_ascii=False)
     
     return discussions_path
+
 
 def update_config_storage_path(skill_root):
     """更新 config.json 中的 storage.path"""
@@ -155,6 +266,35 @@ def update_config_storage_path(skill_root):
     
     return config_path
 
+
+def run_preflight_checks():
+    """执行所有预检查"""
+    print("[1/6] 预检查 OpenClaw 配置...")
+    print()
+    
+    config = load_openclaw_config()
+    checks = [
+        ("配置文件存在", check_openclaw_config),
+        ("配置格式正确", check_openclaw_config_format),
+        ("agents.list 存在", lambda: check_agents_list(config)),
+        ("moderator agent", lambda: check_moderator_agent(config)),
+        ("参与者 agents", lambda: check_required_agents(config)),
+        ("agent 权限", lambda: check_agent_permissions(config)),
+        ("workspace 目录", lambda: check_agent_workspaces(config)),
+    ]
+    
+    all_passed = True
+    for name, check_fn in checks:
+        passed, message = check_fn()
+        status = "✅" if passed else "❌"
+        print(f"   {status} {name}: {message}")
+        if not passed and "❌" in message:
+            all_passed = False
+    
+    print()
+    return all_passed
+
+
 def main():
     print_banner()
     
@@ -162,23 +302,32 @@ def main():
     print(f"[INFO] Skill 安装路径: {skill_root}")
     print()
     
-    # Step 1: 检查飞书 capabilities 配置
-    print("[1/4] 检查飞书配置...")
+    # Step 1: 预检查
+    if not run_preflight_checks():
+        print("=" * 60)
+        print("  ❌ 预检查未通过，请修复上述问题后重新安装")
+        print("=" * 60)
+        print()
+        print("  常见问题：")
+        print("  1. 确保 openclaw.json 中已配置所有需要的 agents")
+        print("  2. 确保 discussion-master 有 subagents.allowAgents: ['*']")
+        print("  3. 确保所有 agent 的 workspace 目录存在")
+        print()
+        return
+    
+    # Step 2: 检查飞书 capabilities 配置
+    print("[2/6] 检查飞书配置...")
     try:
         config = load_openclaw_config()
-    except FileNotFoundError:
-        print(f"❌ OpenClaw 配置文件不存在: {OPENCLAW_CONFIG}")
-        return
-    except json.JSONDecodeError:
-        print(f"❌ OpenClaw 配置文件格式错误: {OPENCLAW_CONFIG}")
+    except Exception as e:
+        print(f"   ❌ 读取配置失败: {str(e)}")
         return
     
     needs_fix, status = check_feishu_capabilities(config)
-    print(f"   状态: {status}")
+    print(f"   {status}")
     print()
     
     if needs_fix:
-        # 显示问题和选项
         print("-" * 60)
         print("  ⚠️  检测到需要配置项")
         print("-" * 60)
@@ -206,13 +355,13 @@ def main():
         
         if choice == '1':
             # 备份
-            print("[2/4] 备份 OpenClaw 配置...")
+            print("[3/6] 备份 OpenClaw 配置...")
             backup_path = backup_file(OPENCLAW_CONFIG)
             print(f"   ✅ 备份已保存: {backup_path}")
             print()
             
             # 修复
-            print("[3/4] 应用配置修改...")
+            print("[4/6] 应用配置修改...")
             config = auto_fix_feishu_capabilities(config)
             try:
                 save_openclaw_config(config)
@@ -223,7 +372,7 @@ def main():
             print()
             
             # 验证
-            print("[4/4] 验证配置...")
+            print("[5/6] 验证配置...")
             success, message = verify_feishu_capabilities()
             print(f"   {message}")
             print()
@@ -250,14 +399,17 @@ def main():
         elif choice == '3':
             print("⏭️  跳过飞书配置修改")
             print()
+    else:
+        print("[2/6] 跳过（已配置）")
+        print()
     
-    # Step 2: 设置讨论目录
+    # Step 3: 设置讨论目录
     print("[设置] 创建讨论记录目录...")
     discussions_path = setup_discussions_directory(skill_root)
     print(f"   ✅ 目录已创建: {discussions_path}")
     print()
     
-    # Step 3: 更新配置
+    # Step 4: 更新配置
     print("[设置] 更新配置文件...")
     config_path = update_config_storage_path(skill_root)
     print(f"   ✅ 配置已更新: {config_path}")
@@ -273,8 +425,9 @@ def main():
     print("  接下来：")
     print("  1. 重启 Gateway 使飞书配置生效:")
     print("     /Users/yangzhen/.npm-global/bin/openclaw gateway restart")
-    print("  2. 在 OpenClaw 中配置 discussion-master agent 使用本 skill")
+    print("  2. 在 OpenClaw 中使用 discussion-master agent 发起讨论")
     print()
+
 
 if __name__ == "__main__":
     main()
