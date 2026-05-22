@@ -42,7 +42,9 @@ class MMDEngine:
             'max_rounds': defaults.get('max_rounds', {}).get('value', 5),
             'round_timeout_ms': defaults.get('round_timeout_ms', {}).get('value', 120000),
             'consensus_threshold': defaults.get('consensus_threshold', {}).get('value', 'all'),
+            'consensus_detection': defaults.get('consensus_detection', {}).get('value', 'auto'),
             'summary_style': defaults.get('summary_style', {}).get('value', 'brief'),
+            'auto_archive_days': defaults.get('auto_archive_days', {}).get('value', 3),
         }
     
     # ==================== 讨论状态管理 ====================
