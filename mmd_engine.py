@@ -57,9 +57,14 @@ class MMDEngine:
     
     # ==================== 讨论状态管理 ====================
     
-    def create_discussion(self, topic: str, participant_ids: List[str]) -> str:
+    def create_discussion(self, topic: str, participant_ids: List[str], max_rounds: int = None) -> str:
         """
         创建新讨论
+        
+        Args:
+            topic: 讨论主题
+            participant_ids: 参与者 ID 列表
+            max_rounds: 最大轮数（可选，默认使用系统配置）
         返回 discussion_id
         """
         timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
@@ -70,13 +75,17 @@ class MMDEngine:
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         os.makedirs(disc_dir, exist_ok=True)
         
+        # 使用用户指定的轮数，否则使用系统默认
+        if max_rounds is None:
+            max_rounds = self._get_defaults()['max_rounds']
+        
         # 创建 meta.json
         meta = {
             'id': discussion_id,
             'topic': topic,
             'created': datetime.now().isoformat(),
             'participants': participant_ids,
-            'max_rounds': self._get_defaults()['max_rounds'],
+            'max_rounds': max_rounds,
             'current_round': 0,
             'status': 'initialized',
             'consensus_reached': False,
@@ -528,6 +537,9 @@ class MMDEngine:
         # 更新状态
         self.update_discussion_status(discussion_id, 'completed')
         
+        # 自动存档
+        self.archive_discussion(discussion_id)
+        
         return report_path
     
     # ==================== 存档管理 ====================
@@ -635,6 +647,9 @@ class MMDEngine:
         self.update_discussion_status(discussion_id, 'completed')
         report_path = self.generate_final_report(discussion_id, round_summaries)
         
+        # 自动存档
+        self.archive_discussion(discussion_id)
+        
         return report_path
     
     def run_discussion_with_inputs(self, discussion_id: str, 
@@ -686,6 +701,9 @@ class MMDEngine:
         # 生成最终报告
         self.update_discussion_status(discussion_id, 'completed')
         report_path = self.generate_final_report(discussion_id, round_summaries)
+        
+        # 自动存档
+        self.archive_discussion(discussion_id)
         
         return report_path
 
