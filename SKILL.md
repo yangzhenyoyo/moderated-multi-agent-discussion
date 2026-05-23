@@ -1,24 +1,14 @@
-# SKILL.md - MMD 协议技能
-
-## 技能概述
-
-**技能名称**：MMD (Moderated Multi-Agent Discussion)
-
-**技能版本**：1.0
-
-**触发条件**：
-- `/mmd` 开头命令
-- 含「讨论」「发起讨论」关键词
-
+---
+name: moderated-multi-agent-discussion
+description: "MMD (Moderated Multi-Agent Discussion) 协议技能。触发条件：/mmd 开头命令，含「发起讨论」「开始讨论」关键词。功能：协调多 Agent 串行讨论、生成结构化报告、管理配置。"
 ---
 
-## 技能结构
+# MMD 协议技能
 
-本技能包含以下子模块：
-
-1. **MMD 讨论流程** - 核心讨论协调逻辑
-2. **MMD 配置管理** - 系统默认配置修改
-3. **MMD 帮助信息** - 用户使用指南
+## 触发条件
+- `/mmd` 开头命令（/mmd start, /mmd config, /mmd help 等）
+- `发起讨论`
+- `开始讨论`
 
 ---
 
@@ -184,6 +174,7 @@ Step 5: 若未结束，进入下一轮
 | max_rounds | 5 | 最大讨论轮数（1-10） |
 | round_timeout_ms | 120000 | 单轮超时（毫秒） |
 | consensus_threshold | all | 共识条件（all/majority） |
+| consensus_detection | auto | 共识检测模式（fast/llm/auto） |
 | summary_style | brief | 摘要风格（brief/detailed） |
 | auto_archive_days | 3 | 自动清理天数（0=禁用） |
 
@@ -280,17 +271,17 @@ Step 5: 若未结束，进入下一轮
 
 ### 5.1 存储位置
 
+讨论记录位置由 `config.json` 的 `storage.path` 配置决定，默认 `mmd_discussions/`。
+
+完整结构：
 ```
-moderated-multi-agent-discussion/
-├── config.json           # 配置文件（与 mmd_engine.py 同目录）
-├── mmd_engine.py         # 核心引擎
-├── mmd_discussions/      # 讨论记录目录
-    ├── index.json        # 索引
-    └── {日期}_{主题}/    # 单次讨论
-        ├── meta.json           # 元信息
-        ├── transcript_full.md  # 完整记录
-        ├── transcript_summary.md  # 摘要
-        └── report_final.md     # 最终报告
+{storage.path}/
+├── index.json              # 讨论索引
+└── {日期}_{主题}/          # 单次讨论
+    ├── meta.json           # 元信息
+    ├── transcript_full.md  # 完整记录
+    ├── transcript_summary.md  # 摘要
+    └── report_final.md     # 最终报告
 ```
 
 ### 5.2 存储时机
@@ -303,7 +294,7 @@ moderated-multi-agent-discussion/
 
 ### 5.3 自动清理
 
-- 触发：讨论创建时间 < 前天 00:00
+- 触发：讨论创建时间 < `now - auto_archive_days * 86400`
 - 行为：删除讨论文件夹 + 更新 index.json
 - 例外：标记为「重要」的讨论不删除
 

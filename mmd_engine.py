@@ -609,6 +609,9 @@ class MMDEngine:
         """
         运行完整讨论（多轮循环）
         
+        注意：sessions_spawn 集成未完成，此方法仅供测试用。
+        生产环境请使用 run_discussion_with_inputs()
+        
         流程：
         1. 加载讨论元数据
         2. while (未达轮数上限 且 未达成共识):
@@ -616,7 +619,7 @@ class MMDEngine:
            - 执行轮次
            - 检测共识
            - 更新状态
-        3. 生成最终报告
+        3. 生成最终报告（仅在有有效轮次时）
         """
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         meta_path = os.path.join(disc_dir, 'meta.json')
@@ -640,12 +643,15 @@ class MMDEngine:
                                           current_round=meta['current_round'])
             break
 
-        # 生成最终报告（即使轮次未完成也生成已有摘要）
-        self.update_discussion_status(discussion_id, 'completed')
-        report_path = self.generate_final_report(discussion_id, round_summaries)
-        
-        # 自动存档
-        self.archive_discussion(discussion_id)
+        # 生成最终报告（仅在有有效轮次时）
+        if len(round_summaries) > 0:
+            self.update_discussion_status(discussion_id, 'completed')
+            report_path = self.generate_final_report(discussion_id, round_summaries)
+            # 自动存档（只针对有效讨论）
+            self.archive_discussion(discussion_id)
+        else:
+            # 0 轮：未执行任何轮次，不归档，保留讨论目录供调试
+            report_path = None
         
         return report_path
     
