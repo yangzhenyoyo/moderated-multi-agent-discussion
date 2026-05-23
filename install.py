@@ -18,11 +18,8 @@ from datetime import datetime
 # 路径配置
 OPENCLAW_CONFIG = os.path.expanduser("~/.openclaw/openclaw.json")
 BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
-MMD_CONFIG = os.path.expanduser("~/.openclaw/mmd_config.json")
 
-# 主持人 agent
-# MODERATOR_AGENT 动态从 MMD_CONFIG 读取，不再硬编码
-# 如果 MMD_CONFIG 不存在，使用空字符串让安装流程引导用户选择
+# 主持人 agent（运行时动态从 config.json 读取）
 MODERATOR_AGENT = ''
 
 
@@ -89,17 +86,13 @@ def check_agents_list(config):
 
 
 def check_moderator_agent(config):
-    """检查讨论主持人 agent 是否配置
-    
-    moderator agent 从 ~/.openclaw/mmd_config.json 读取
-    后续可通过 openclaw.json 中的 moderatorAgent 字段配置
-    """
+    """检查讨论主持人 agent 是否配置"""
     agents_list = config.get('agents', {}).get('list', [])
     agent_ids = [a.get('id') for a in agents_list]
     
     if MODERATOR_AGENT not in agent_ids:
         return False, f"❌ {MODERATOR_AGENT} agent 未配置（需要在 openclaw.json 中添加）"
-    return True, f"✅ {MODERATOR_AGENT} agent 已配置（从 {MMD_CONFIG} 读取）"
+    return True, f"✅ {MODERATOR_AGENT} agent 已配置"
 
 
 def check_required_agents(config):
@@ -243,13 +236,12 @@ def update_config_storage_path(skill_root):
     """更新 config.json 中的 storage.path"""
     config_path = os.path.join(skill_root, 'config.json')
     
-    # 从 MMD_CONFIG 读取 moderator agent（必须存在）
-    mmd_cfg = load_mmd_config()
+    # 从 config.json 读取 moderator agent（必须存在）
+    mmd_cfg = load_mmd_config(skill_root)
     moderator = mmd_cfg.get('moderator_agent')
     if not moderator:
         print("❌ 错误：未找到 moderator_agent 配置")
         print(f"   请先运行安装脚本：python3 install.py")
-        print(f"   或手动创建 {MMD_CONFIG} 并添加 moderator_agent 字段")
         return config_path
     
     if os.path.exists(config_path):
@@ -345,17 +337,26 @@ def run_preflight_checks():
     return ok_items, missing_items
 
 
-def load_mmd_config():
-    """加载 MMD 系统配置"""
-    if os.path.exists(MMD_CONFIG):
-        with open(MMD_CONFIG, 'r') as f:
+def load_mmd_config(skill_root):
+    """加载 MMD 系统配置（从 skill 目录的 config.json）"""
+    config_path = os.path.join(skill_root, 'config.json')
+    if os.path.exists(config_path):
+        with open(config_path, 'r', encoding='utf-8') as f:
             return json.load(f)
     return {}
 
-def save_mmd_config(config):
-    """保存 MMD 系统配置"""
-    with open(MMD_CONFIG, 'w') as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
+def save_mmd_config(skill_root, config):
+    """保存 moderator_agent 配置到 skill 目录的 config.json"""
+    config_path = os.path.join(skill_root, 'config.json')
+    # 读取现有配置，只更新 moderator_agent 字段
+    if os.path.exists(config_path):
+        with open(config_path, 'r', encoding='utf-8') as f:
+            full_config = json.load(f)
+    else:
+        full_config = {}
+    full_config['moderator_agent'] = config.get('moderator_agent', '')
+    with open(config_path, 'w', encoding='utf-8') as f:
+        json.dump(full_config, f, indent=2, ensure_ascii=False)
 
 def get_feishu_agents(config):
     """获取配置了飞书的 agents"""
@@ -436,7 +437,7 @@ def main():
     # Step 0: 选择/确认 moderator agent
     print("[0/6] 配置 Moderator Agent...")
     global MODERATOR_AGENT
-    existing_mmd = load_mmd_config()
+    existing_mmd = load_mmd_config(skill_root)
     if existing_mmd.get('moderator_agent'):
         MODERATOR_AGENT = existing_mmd['moderator_agent']
         print(f"   ✅ 已有配置: {MODERATOR_AGENT}")
@@ -445,13 +446,13 @@ def main():
             MODERATOR_AGENT = select_moderator(config)
             if not MODERATOR_AGENT:
                 return
-            save_mmd_config({'moderator_agent': MODERATOR_AGENT})
+            save_mmd_config(skill_root, {'moderator_agent': MODERATOR_AGENT})
         print(f"   ✅ 使用: {MODERATOR_AGENT}")
     else:
         MODERATOR_AGENT = select_moderator(config)
         if not MODERATOR_AGENT:
             return
-        save_mmd_config({'moderator_agent': MODERATOR_AGENT})
+        save_mmd_config(skill_root, {'moderator_agent': MODERATOR_AGENT})
         print(f"   ✅ 已选择: {MODERATOR_AGENT}")
 
     # Step 1: 预检查

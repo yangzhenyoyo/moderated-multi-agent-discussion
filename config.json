@@ -1,4 +1,5 @@
 {
+  "moderator_agent": "discussion-master",
   "defaults": {
     "max_rounds": {
       "value": 5,
