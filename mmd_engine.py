@@ -537,9 +537,6 @@ class MMDEngine:
         # 更新状态
         self.update_discussion_status(discussion_id, 'completed')
         
-        # 自动存档
-        self.archive_discussion(discussion_id)
-        
         return report_path
     
     # ==================== 存档管理 ====================
