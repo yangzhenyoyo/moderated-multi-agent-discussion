@@ -1,6 +1,7 @@
 ---
 name: moderated-multi-agent-discussion
 description: "MMD (Moderated Multi-Agent Discussion) 协议技能。触发条件：/mmd 开头命令，含「发起讨论」「开始讨论」关键词。功能：协调多 Agent 串行讨论、生成结构化报告、管理配置。"
+user-invocable: true
 ---
 
 # MMD 协议技能
