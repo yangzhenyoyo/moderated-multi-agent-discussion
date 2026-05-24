@@ -161,6 +161,8 @@ class MMDEngine:
                 d['status'] = status
                 if consensus_reached is not None:
                     d['consensus_reached'] = consensus_reached
+                if current_round is not None:
+                    d['current_round'] = current_round
                 break
         
         with open(index_path, 'w', encoding='utf-8') as f:
@@ -687,8 +689,10 @@ class MMDEngine:
             summary = self.execute_round(discussion_id, meta['current_round'], participant_inputs)
             round_summaries.append(summary)
             
-            # 检测共识
-            meta['consensus_reached'] = self.check_consensus(participant_inputs, threshold)
+            # 检测共识（使用配置的检测模式）
+            detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+            consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
+            meta['consensus_reached'] = consensus_result.get('consensus_reached', False)
             
             # 更新状态
             self.update_discussion_status(
@@ -703,12 +707,19 @@ class MMDEngine:
         
         # 生成最终报告
         self.update_discussion_status(discussion_id, 'completed')
-        report_path = self.generate_final_report(discussion_id, round_summaries)
-        
-        # 自动存档
-        self.archive_discussion(discussion_id)
-        
-        return report_path
+        try:
+            report_path = self.generate_final_report(discussion_id, round_summaries)
+            # 报告生成成功，预计算归档后的路径
+            archived_discussion_path = os.path.join(self.discussions_path, 'mmd_archive', discussion_id)
+            archived_report_path = os.path.join(archived_discussion_path, 'report_final.md')
+        except Exception as e:
+            report_path = None
+            archived_report_path = None
+        finally:
+            # 确保归档一定执行，避免讨论处于"已完成但未归档"的不一致状态
+            self.archive_discussion(discussion_id)
+
+        return archived_report_path if archived_report_path else report_path
 
 
 # ==================== 主入口（测试用） ====================
