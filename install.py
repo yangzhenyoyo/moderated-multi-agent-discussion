@@ -22,6 +22,9 @@ BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
 # 主持人 agent（运行时动态从 config.json 读取）
 MODERATOR_AGENT = ''
 
+# 记录备份路径（一次安装只备份一次）
+backup_path = None
+
 
 def print_banner():
     print("=" * 60)
@@ -236,6 +239,146 @@ def verify_moderator_skill_bound():
         return False, f"❌ 未找到 {MODERATOR_AGENT} agent"
     except Exception as e:
         return False, f"❌ 验证失败：{str(e)}"
+
+
+def _handle_feishu_capabilities(config, backup_path):
+    """处理飞书 capabilities 配置（供 main 调用）"""
+    print()
+    print("-" * 60)
+    print("  ⚠️  配置项：channels.feishu.capabilities")
+    print("-" * 60)
+    print()
+    print("  missing: channels.feishu.capabilities")
+    print('  required: ["inlineButtons"]')
+    print("  reason: 启用飞书交互按钮，支持 MMD 参与者选择器")
+    print()
+    print(get_feishu_capabilities_preview(config))
+    print("-" * 60)
+    print("  请选择操作方式")
+    print("-" * 60)
+    print()
+    print("  [1] 程序自动修复（推荐）")
+    print("  [2] 手动修改")
+    print("  [3] 跳过（稍后手动修改）")
+    print()
+    
+    while True:
+        choice = input("请输入选项 [1/2/3]: ").strip()
+        if choice in ['1', '2', '3']:
+            break
+        print("请输入 1、2 或 3")
+    
+    print()
+    
+    if choice == '1':
+        # 已备份，直接应用
+        config = auto_fix_feishu_capabilities(config)
+        try:
+            save_openclaw_config(config)
+            print("   ✅ 配置已写入")
+        except Exception as e:
+            print(f"   ❌ 写入失败: {str(e)}")
+            return False
+        print()
+        
+        # 验证
+        success, message = verify_feishu_capabilities()
+        print(f"   {message}")
+        print()
+        
+        if not success:
+            print("⚠️  配置验证失败，请检查备份文件并手动修复")
+            return False
+        return True
+            
+    elif choice == '2':
+        print_manual_instructions()
+        print()
+        input("请手动完成上述修改，完成后按 Enter 继续...")
+        print()
+        # 重新检查
+        needs_fix, status = check_feishu_capabilities(load_openclaw_config())
+        print(f"   状态: {status}")
+        print()
+        
+        if needs_fix:
+            print("⚠️  配置仍未修改，跳过此步骤")
+            return False
+        return True
+    
+    elif choice == '3':
+        print("⏭️  跳过飞书配置修改")
+        return False
+
+
+def _handle_skill_binding(config, backup_path):
+    """处理 skill 绑定配置（供 main 调用）"""
+    print()
+    print("-" * 60)
+    print("  ⚠️  配置项：agents.list[moderator].skills")
+    print("-" * 60)
+    print()
+    print("  missing: agents.list[moderator].skills")
+    print(f'  required: ["{get_skill_path_for_binding()}"]')
+    print("  reason: MMD skill 未绑定到主持人 agent，无法正常执行讨论协议")
+    print()
+    print(get_skill_bind_preview(config))
+    print("-" * 60)
+    print("  请选择操作方式")
+    print("-" * 60)
+    print()
+    print("  [1] 程序自动修复（推荐）")
+    print("  [2] 手动修改")
+    print("  [3] 跳过（稍后手动修改）")
+    print()
+    
+    while True:
+        choice = input("请输入选项 [1/2/3]: ").strip()
+        if choice in ['1', '2', '3']:
+            break
+        print("请输入 1、2 或 3")
+    
+    print()
+    
+    if choice == '1':
+        # 已备份，直接应用
+        config = auto_fix_moderator_skill(config)
+        try:
+            save_openclaw_config(config)
+            print("   ✅ 配置已写入")
+        except Exception as e:
+            print(f"   ❌ 写入失败: {str(e)}")
+            return False
+        print()
+        
+        # 验证
+        success, message = verify_moderator_skill_bound()
+        print(f"   {message}")
+        print()
+        
+        if not success:
+            print("⚠️  配置验证失败，请检查备份文件并手动修复")
+            return False
+        return True
+            
+    elif choice == '2':
+        print_skill_bind_manual_instructions()
+        print()
+        input("请手动完成上述修改，完成后按 Enter 继续...")
+        print()
+        # 重新检查
+        needs_fix, status = check_moderator_skill_bound(load_openclaw_config())
+        print(f"   状态: {status}")
+        print()
+        
+        if needs_fix:
+            print("⚠️  配置仍未修改，跳过此步骤")
+            return False
+        return True
+    
+    elif choice == '3':
+        print("⏭️  跳过 Skill 绑定")
+        return False
 
 
 def get_feishu_capabilities_preview(config):
@@ -612,183 +755,58 @@ def main():
         print()
         return
     
-    # Step 2: 检查飞书 capabilities 配置
-    print("[2/6] 检查飞书配置...")
+    # Step 2: 检查所有需要修改的项
+    print("[2/6] 检查需要修改的配置...")
     try:
         config = load_openclaw_config()
     except Exception as e:
         print(f"   ❌ 读取配置失败: {str(e)}")
         return
     
-    needs_fix, feishu_status = check_feishu_capabilities(config)
-    if not needs_fix:
+    # 收集所有需要修改的项
+    items_to_fix = []
+    
+    needs_feishu, feishu_status = check_feishu_capabilities(config)
+    if not needs_feishu:
         print("  ✅ 飞书 capabilities 已配置")
     else:
-        print(f"  ❌ {feishu_status}")
-    print()
-
-    if needs_fix:
-        print("-" * 60)
-        print("  ⚠️  检测到需要配置项")
-        print("-" * 60)
-        print()
-        print("  missing: channels.feishu.capabilities")
-        print("  required: [\"inlineButtons\"]")
-        print("  reason: 启用飞书交互按钮，支持 MMD 参与者选择器")
-        print()
-        print("-" * 60)
-        print("  请选择操作方式")
-        print("-" * 60)
-        print()
-        print("  [1] 程序自动修复（推荐）")
-        print("  [2] 手动修改")
-        print("  [3] 跳过（稍后手动修改）")
-        print()
-        
-        while True:
-            choice = input("请输入选项 [1/2/3]: ").strip()
-            if choice in ['1', '2', '3']:
-                break
-            print("请输入 1、2 或 3")
-        
-        print()
-        
-        if choice == '1':
-            # 备份
-            print("[3/6] 备份 OpenClaw 配置...")
-            backup_path = backup_file(OPENCLAW_CONFIG)
-            print(f"   ✅ 备份已保存: {backup_path}")
-            print()
-            
-            # 修复
-            print("[4/6] 应用配置修改...")
-            config = auto_fix_feishu_capabilities(config)
-            try:
-                save_openclaw_config(config)
-                print("   ✅ 配置已写入")
-            except Exception as e:
-                print(f"   ❌ 写入失败: {str(e)}")
-                return
-            print()
-            
-            # 验证
-            print("[5/6] 验证配置...")
-            success, message = verify_feishu_capabilities()
-            print(f"   {message}")
-            print()
-            
-            if not success:
-                print("⚠️  配置验证失败，请检查备份文件并手动修复")
-                return
-                
-        elif choice == '2':
-            print_manual_instructions()
-            print()
-            input("请手动完成上述修改，完成后按 Enter 继续...")
-            print()
-            # 重新检查
-            config = load_openclaw_config()
-            needs_fix, status = check_feishu_capabilities(config)
-            print(f"   状态: {status}")
-            print()
-            
-            if needs_fix:
-                print("⚠️  配置仍未修改，跳过此步骤")
-                print()
-        
-        elif choice == '3':
-            print("⏭️  跳过飞书配置修改")
-            print()
-    else:
-        print("[2/6] 跳过（已配置）")
-        print()
-
-    # Step 2b: 检查 skill 绑定
-    print("[2b/6] 检查 MMD Skill 绑定...")
-    try:
-        config = load_openclaw_config()
-    except Exception as e:
-        print(f"   ❌ 读取配置失败: {str(e)}")
-        return
+        print(f"  ⚠️  {feishu_status}")
+        items_to_fix.append({'name': 'feishu_capabilities', 'needs_fix': needs_feishu})
     
-    needs_fix_skill, skill_status = check_moderator_skill_bound(config)
-    if not needs_fix_skill:
+    needs_skill, skill_status = check_moderator_skill_bound(config)
+    if not needs_skill:
         print(f"  {skill_status}")
     else:
         print(f"  {skill_status}")
+        items_to_fix.append({'name': 'skill_binding', 'needs_fix': needs_skill})
+    
     print()
-
-    if needs_fix_skill:
+    
+    # 如果有需要修改的项，先一次性备份
+    if items_to_fix:
         print("-" * 60)
-        print("  ⚠️  检测到需要配置项")
+        print("  ⚠️  检测到需要修改的配置项")
         print("-" * 60)
+        for item in items_to_fix:
+            print(f"  - {item['name']}")
         print()
-        print("  missing: agents.list[moderator].skills")
-        print(f'  required: ["{get_skill_path_for_binding()}"]')
-        print("  reason: MMD skill 未绑定到主持人 agent，无法正常执行讨论协议")
-        print()
-        print(get_skill_bind_preview(config))
-        print("-" * 60)
-        print("  请选择操作方式")
-        print("-" * 60)
-        print()
-        print("  [1] 程序自动修复（推荐）")
-        print("  [2] 手动修改")
-        print("  [3] 跳过（稍后手动修改）")
+        print(f"  共 {len(items_to_fix)} 项配置待处理")
         print()
         
-        while True:
-            choice = input("请输入选项 [1/2/3]: ").strip()
-            if choice in ['1', '2', '3']:
-                break
-            print("请输入 1、2 或 3")
-        
+        # 一次性备份
+        print("[2b/6] 备份 OpenClaw 配置文件（一次性）...")
+        backup_path = backup_file(OPENCLAW_CONFIG)
+        print(f"   ✅ 备份已保存: {backup_path}")
         print()
         
-        if choice == '1':
-            print("[3/6] 备份 OpenClaw 配置...")
-            backup_path = backup_file(OPENCLAW_CONFIG)
-            print(f"   ✅ 备份已保存: {backup_path}")
-            print()
-            
-            print("[4/6] 应用配置修改...")
-            config = auto_fix_moderator_skill(config)
-            try:
-                save_openclaw_config(config)
-                print("   ✅ 配置已写入")
-            except Exception as e:
-                print(f"   ❌ 写入失败: {str(e)}")
-                return
-            print()
-            
-            print("[5/6] 验证配置...")
-            success, message = verify_moderator_skill_bound()
-            print(f"   {message}")
-            print()
-            
-            if not success:
-                print("⚠️  配置验证失败，请检查备份文件并手动修复")
-                return
-                
-        elif choice == '2':
-            print_skill_bind_manual_instructions()
-            print()
-            input("请手动完成上述修改，完成后按 Enter 继续...")
-            print()
-            config = load_openclaw_config()
-            needs_fix, status = check_moderator_skill_bound(config)
-            print(f"   状态: {status}")
-            print()
-            
-            if needs_fix:
-                print("⚠️  配置仍未修改，跳过此步骤")
-                print()
-        
-        elif choice == '3':
-            print("⏭️  跳过 Skill 绑定")
-            print()
+        # 挨个提示用户每个配置项的处理方式
+        for item in items_to_fix:
+            if item['name'] == 'feishu_capabilities':
+                _handle_feishu_capabilities(config, backup_path)
+            elif item['name'] == 'skill_binding':
+                _handle_skill_binding(config, backup_path)
     else:
-        print("[2b/6] 跳过（已绑定）")
+        print("  ✅ 所有配置项已就绪，无需修改")
         print()
     
     # Step 3: 设置讨论目录
@@ -814,6 +832,13 @@ def main():
     print("  1. 重启 Gateway 使飞书配置生效:")
     print("     openclaw gateway restart")
     print(f"  2. 在 OpenClaw 中使用 {MODERATOR_AGENT} agent 发起讨论")
+    print()
+    if backup_path:
+        print("=" * 60)
+        print("  ⚠️  配置文件备份（如需恢复请查找以下文件）")
+        print("=" * 60)
+        print(f"  - {backup_path}")
+        print("=" * 60)
     print()
 
 
