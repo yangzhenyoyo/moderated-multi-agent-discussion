@@ -179,6 +179,268 @@ def auto_fix_feishu_capabilities(config):
     return config
 
 
+# ==================== SOUL.md 路由检查 ====================
+
+MMD_SECTION_TEMPLATE = """
+
+---
+
+## MMD 讨论路由
+
+### 触发规则
+- 用户说「讨论」「发起讨论」「让XX和XX讨论XX」→ 执行 MMD 讨论流程
+- 用户说「配置」「/mmd config」→ 执行 MMD 配置管理
+- 其他输入 → 默认响应
+
+### 执行规则
+- 使用 `sessions_spawn(tool)` 启动参与者，**不要**通过对话 spawn subagent
+- 使用 `sessions_yield(tool)` 等待结果后再启动下一个参与者
+- 按顺序**串行**执行，**不要并发** spawn 多个参与者
+- 每个参与者发言后立即输出「✅ XXX已发言」
+
+### 讨论流程
+1. 解析用户输入（主题、参与者）
+2. 如参与者已明确 → 直接确认
+3. 如参与者不明确 → 发选择器
+4. 用户回复 → 解析 → 确认
+5. 用户回「确认」→ 开始讨论（按上述串行规则）
+"""
+
+
+def get_moderator_workspace(config):
+    """获取 moderator agent 的 workspace 路径"""
+    global MODERATOR_AGENT
+    agents_list = config.get('agents', {}).get('list', [])
+    for agent in agents_list:
+        if agent.get('id') == MODERATOR_AGENT:
+            return agent.get('workspace', '')
+    return ''
+
+
+def get_soul_path(config):
+    """获取 moderator 的 SOUL.md 路径"""
+    workspace = get_moderator_workspace(config)
+    if workspace:
+        return os.path.join(workspace, 'SOUL.md')
+    return ''
+
+
+def remove_old_mmd_section(content):
+    """移除旧的 MMD 相关段落（## MMD 开头的段落）"""
+    lines = content.split('\n')
+    result = []
+    skip = False
+    for line in lines:
+        if line.strip() == '## MMD 讨论路由' or line.strip() == '## MMD':
+            skip = True
+            continue
+        if skip:
+            if line.startswith('## ') and line != '## MMD 讨论路由':
+                skip = False
+        if not skip:
+            result.append(line)
+    return '\n'.join(result)
+
+
+def check_soul_routing(config):
+    """检查 SOUL.md 是否有 MMD 路由配置"""
+    global MODERATOR_AGENT
+    soul_path = get_soul_path(config)
+    
+    if not soul_path:
+        return True, "❌ moderator workspace 为空"
+    
+    if not os.path.exists(soul_path):
+        return True, "⚠️ SOUL.md 不存在，将自动创建"
+    
+    with open(soul_path, 'r', encoding='utf-8') as f:
+        content = f.read()
+    
+    if '## MMD' in content or 'MMD 讨论' in content:
+        return False, "✅ SOUL.md 已有 MMD 路由（将自动更新为最新版本）"
+    
+    if 'sessions_spawn' in content:
+        return False, "✅ SOUL.md 已有 sessions_spawn 相关配置"
+    
+    return True, "⚠️ SOUL.md 缺少 MMD 路由"
+
+
+def auto_fix_soul_routing(config):
+    """自动修复 SOUL.md 路由配置（移除旧内容 + 添加新内容）"""
+    soul_path = get_soul_path(config)
+    
+    if not soul_path:
+        return False, "moderator workspace 为空"
+    
+    # 确保目录存在
+    workspace = os.path.dirname(soul_path)
+    os.makedirs(workspace, exist_ok=True)
+    
+    # 读取现有内容
+    if os.path.exists(soul_path):
+        with open(soul_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        # 移除旧的 MMD 段落
+        if '## MMD' in content or 'MMD 讨论' in content:
+            content = remove_old_mmd_section(content)
+            print("   ⚠️  已清除旧的 MMD 路由配置")
+    else:
+        content = ""
+        print("   ℹ️  SOUL.md 不存在，将创建新文件")
+    
+    # 追加新的 MMD 路由
+    content = content.rstrip() + MMD_SECTION_TEMPLATE
+    
+    with open(soul_path, 'w', encoding='utf-8') as f:
+        f.write(content)
+    
+    return True, "SOUL.md MMD 路由已更新"
+
+
+def verify_soul_routing():
+    """验证 SOUL.md 路由配置"""
+    try:
+        config = load_openclaw_config()
+        soul_path = get_soul_path(config)
+        
+        if not soul_path or not os.path.exists(soul_path):
+            return False, "❌ SOUL.md 不存在"
+        
+        with open(soul_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        has_mmd = '## MMD' in content or 'MMD 讨论' in content
+        has_sessions_spawn = 'sessions_spawn' in content
+        has_serial_rule = '串行' in content or 'sessions_yield' in content
+        
+        if has_mmd and has_sessions_spawn and has_serial_rule:
+            return True, "✅ SOUL.md 路由验证通过"
+        elif has_mmd:
+            return False, "⚠️ SOUL.md 有 MMD 配置但不完整"
+        else:
+            return False, "❌ SOUL.md 缺少 MMD 路由"
+    except Exception as e:
+        return False, f"❌ 验证失败：{str(e)}"
+
+
+def get_soul_routing_preview(config):
+    """生成 SOUL.md 路由改动的预览"""
+    soul_path = get_soul_path(config)
+    
+    preview_lines = []
+    preview_lines.append("  改动预览:")
+    preview_lines.append("")
+    preview_lines.append(f"  文件: {soul_path}")
+    preview_lines.append("")
+    preview_lines.append("  内容:")
+    preview_lines.append("    ## MMD 讨论路由")
+    preview_lines.append("    ### 触发规则")
+    preview_lines.append("    - 用户说「讨论」... → 执行 MMD 讨论流程")
+    preview_lines.append("    ...")
+    preview_lines.append("")
+    preview_lines.append("  关键配置:")
+    preview_lines.append("    ✅ 使用 sessions_spawn(tool) 启动参与者")
+    preview_lines.append("    ✅ 使用 sessions_yield(tool) 等待结果")
+    preview_lines.append("    ✅ 串行执行，不要并发")
+    preview_lines.append("")
+    
+    return "\n".join(preview_lines)
+
+
+def print_soul_routing_manual_instructions():
+    """打印 SOUL.md 路由的手动操作指南"""
+    print()
+    print("-" * 60)
+    print("  手动修改指南")
+    print("-" * 60)
+    print()
+    print("1. 找到 moderator agent 的 SOUL.md 文件")
+    print("   （在 openclaw.json 中查找 moderator workspace）")
+    print()
+    print("2. 在文件末尾添加 MMD 讨论路由内容:")
+    print()
+    print("   ---")
+    print()
+    print("   ## MMD 讨论路由")
+    print()
+    print("   ### 触发规则")
+    print("   - 用户说「讨论」「发起讨论」... → 执行 MMD 讨论流程")
+    print("   ...")
+    print()
+    print("   ### 执行规则")
+    print("   - 使用 sessions_spawn(tool) 启动参与者，不要通过对话 spawn")
+    print("   - 使用 sessions_yield(tool) 等待结果后再启动下一个")
+    print("   - 按顺序串行执行，不要并发")
+    print()
+    print("-" * 60)
+
+
+def _handle_soul_routing(config, backup_path):
+    """处理 SOUL.md 路由配置（供 main 调用）"""
+    print()
+    print("-" * 60)
+    print("  ⚠️  配置项：SOUL.md MMD 路由")
+    print("-" * 60)
+    print()
+    print(get_soul_routing_preview(config))
+    print("-" * 60)
+    print("  请选择操作方式")
+    print("-" * 60)
+    print()
+    print("  [1] 程序自动修复（推荐）")
+    print("  [2] 手动修改")
+    print("  [3] 跳过（稍后手动修改）")
+    print()
+    
+    while True:
+        choice = input("请输入选项 [1/2/3]: ").strip()
+        if choice in ['1', '2', '3']:
+            break
+        print("请输入 1、2 或 3")
+    
+    print()
+    
+    if choice == '1':
+        # 已备份，直接应用
+        success, msg = auto_fix_soul_routing(config)
+        if success:
+            print(f"   ✅ {msg}")
+        else:
+            print(f"   ❌ {msg}")
+            return False
+        print()
+        
+        # 验证
+        success, message = verify_soul_routing()
+        print(f"   {message}")
+        print()
+        
+        if not success:
+            print("⚠️  配置验证失败，请检查备份文件并手动修复")
+            return False
+        return True
+            
+    elif choice == '2':
+        print_soul_routing_manual_instructions()
+        print()
+        input("请手动完成上述修改，完成后按 Enter 继续...")
+        print()
+        # 重新检查
+        needs_fix, status = check_soul_routing(load_openclaw_config())
+        print(f"   状态: {status}")
+        print()
+        
+        if needs_fix:
+            print("⚠️  配置仍未修改，跳过此步骤")
+            return False
+        return True
+    
+    elif choice == '3':
+        print("⏭️  跳过 SOUL.md 路由配置")
+        return False
+
+
 def get_skill_path_for_binding():
     """获取用于绑定到 agent 的 skill 路径"""
     return "~/.openclaw/skills/moderated-multi-agent-discussion"
@@ -781,6 +1043,13 @@ def main():
         print(f"  {skill_status}")
         items_to_fix.append({'name': 'skill_binding'})
     
+    needs_soul, soul_status = check_soul_routing(config)
+    if not needs_soul:
+        print(f"  {soul_status}")
+    else:
+        print(f"  {soul_status}")
+        items_to_fix.append({'name': 'soul_routing'})
+    
     print()
     
     # 如果有需要修改的项，先一次性备份
@@ -806,6 +1075,8 @@ def main():
                 _handle_feishu_capabilities(config, backup_path)
             elif item['name'] == 'skill_binding':
                 _handle_skill_binding(config, backup_path)
+            elif item['name'] == 'soul_routing':
+                _handle_soul_routing(config, backup_path)
     else:
         print("  ✅ 所有配置项已就绪，无需修改")
         print()
