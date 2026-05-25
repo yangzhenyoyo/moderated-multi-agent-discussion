@@ -636,13 +636,18 @@ class MMDEngine:
                and not meta.get('consensus_reached')):
             meta['current_round'] += 1
 
-            # 注意：这里需要调用 sessions_spawn 获取参与者输入
-            # 当前版本需要外部传入 participant_inputs
-            # TODO: 集成 OpenClaw sessions_spawn API
-
-            # 暂无可收集的输入，跳过本轮
-            self.update_discussion_status(discussion_id, 'waiting_input',
+            # 注意：sessions_spawn 是 OpenClaw tool，不是 Python API
+            # 实际的参与者调度由 agent 通过 sessions_spawn/yield 执行
+            # 此方法仅负责状态管理和轮次控制
+            
+            # 更新状态
+            self.update_discussion_status(discussion_id, 'active',
                                           current_round=meta['current_round'])
+            
+            # 标记本轮结束，等待外部（如 SOUL.md 驱动的 agent）注入下一轮输入
+            # 当外部调用 execute_round() 并更新 meta 后，循环会继续
+            
+            # 暂时退出循环，由调用方控制后续轮次
             break
 
         # 生成最终报告（仅在有有效轮次时）
