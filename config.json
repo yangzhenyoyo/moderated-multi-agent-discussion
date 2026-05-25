@@ -61,6 +61,14 @@
     "path": "mmd_discussions",
     "format": "structured"
   },
+  "name_aliases": {
+    "后端": "后端码农",
+    "前端": "前端码农",
+    "需求分析": "需求分析大师",
+    "项目管理": "项目经理",
+    "项目经理": "项目经理",
+    "测试": "测试大师"
+  },
   "participants": [
     {
       "name": "后端码农",

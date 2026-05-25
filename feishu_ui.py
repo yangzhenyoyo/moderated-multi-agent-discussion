@@ -2,27 +2,13 @@
 MMD 飞书 UI 组件
 生成飞书 Interactive Card payload
 
-支持两种交互模式：
-1. 文字输入模式（无需公网）：
-   - generate_participant_selector_card: 展示参与者列表
-   - 用户回复编号选择，如 1,3,5
+交互模式：字母选择 + 自然语言
+- generate_participant_selector_card: 字母选择器（a) b) c)...）
+- 用户打字母（ab、adg）或直接说名字（后端和前端）
 
-2. 表情回应模式（无需公网，推荐）：
-   - generate_selection_intro_card: 发引导卡片
-   - generate_participant_vote_cards: 每人一条消息
-   - 用户对想选的人点 👍
-   - agent 用 message(action="reactions") 读取反应
-
-使用示例（表情回应模式）：
-from feishu_ui import generate_selection_intro_card, generate_participant_vote_cards, generate_selection_summary_text
-
-intro_card = generate_selection_intro_card("微服务架构选型")
-vote_cards = generate_participant_vote_cards()
-# 发送 intro_card 和每条 vote_card
-# 用户点 👍 后，用 message(action="reactions") 读取
-selected = ["后端码农", "前端码农"]  # 从 reactions 解析
-summary = generate_selection_summary_text(selected)
-# 发送汇总给用户确认
+使用示例：
+card = generate_participant_selector_card("微服务架构选型")
+# 发送卡片给用户，用户回复 ab 或 后端和前端
 """
 
 import json
@@ -60,7 +46,7 @@ def _get_defaults(skill_root: str) -> dict:
 
 def generate_participant_selector_card(topic: str = None) -> dict:
     """
-    生成参与者选择器的飞书卡片
+    生成参与者选择器的飞书卡片（字母选择模式）
     
     Args:
         topic: 讨论主题
@@ -76,56 +62,37 @@ def generate_participant_selector_card(topic: str = None) -> dict:
     if topic:
         elements.append({
             "tag": "markdown",
-            "content": f"**📋 发起讨论：{topic}**\n\n请选择参与专家（可多选）："
+            "content": f"**📋 发起讨论：{topic}**\n\n请选择参与专家（打字母，如 ab）："
         })
     else:
         elements.append({
             "tag": "markdown",
-            "content": "**📋 请选择参与讨论的专家（可多选）：**"
+            "content": "**📋 请选择参与讨论的专家（打字母，如 ab）：**"
         })
     
-    # 按钮选项（每个参与者一个按钮）
-    button_actions = []
-    for p in participants:
-        button_actions.append({
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": f"☑ {p['name']}"},
-            "type": "default",
-            "value": {"action": "select_participant", "agentId": p['agentId']}
-        })
+    # 按两列排列参与者（字母编号）
+    lines = []
+    for i, p in enumerate(participants):
+        letter = chr(ord('a') + i)  # a, b, c, ...
+        lines.append(f"{letter}) {p['name']}")
     
-    # 每行2个按钮
-    for i in range(0, len(button_actions), 2):
-        if i + 1 < len(button_actions):
+    # 每行两个
+    for i in range(0, len(lines), 2):
+        if i + 1 < len(lines):
             elements.append({
-                "tag": "column_set",
-                "flex_mode": "at_least_one",
-                "columns": [
-                    {"tag": "column", "width": "stretch", "elements": [button_actions[i]]},
-                    {"tag": "column", "width": "stretch", "elements": [button_actions[i + 1]]}
-                ]
+                "tag": "markdown",
+                "content": f"{lines[i]}   {lines[i + 1]}"
             })
         else:
-            elements.append(button_actions[i])
+            elements.append({
+                "tag": "markdown",
+                "content": lines[i]
+            })
     
-    # 按钮
     elements.append({"tag": "hr"})
     elements.append({
-        "tag": "action",
-        "actions": [
-            {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": "确认发起"},
-                "type": "primary",
-                "value": {"action": "confirm_participants"}
-            },
-            {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": "取消"},
-                "type": "default",
-                "value": {"action": "cancel"}
-            }
-        ]
+        "tag": "markdown",
+        "content": "打字母选，如：ab（选前两个）、adg（选 a、d、g）\n也可以直接说名字，如：后端和前端"
     })
     
     return {"config": {"wide_screen_mode": True}, "elements": elements}
