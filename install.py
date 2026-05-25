@@ -176,6 +176,148 @@ def auto_fix_feishu_capabilities(config):
     return config
 
 
+def get_skill_path_for_binding():
+    """获取用于绑定到 agent 的 skill 路径"""
+    return "~/.openclaw/skills/moderated-multi-agent-discussion"
+
+
+def check_moderator_skill_bound(config):
+    """检查 moderator agent 是否绑定了 MMD skill"""
+    global MODERATOR_AGENT
+    if not MODERATOR_AGENT:
+        return False, "❌ 未指定 moderator agent"
+    
+    agents_list = config.get('agents', {}).get('list', [])
+    skill_path = get_skill_path_for_binding()
+    
+    for agent in agents_list:
+        if agent.get('id') == MODERATOR_AGENT:
+            skills = agent.get('skills', [])
+            expanded_path = os.path.expanduser(skill_path)
+            for s in skills:
+                if s == skill_path or s == expanded_path or os.path.expanduser(s) == expanded_path:
+                    return False, "✅ moderator agent 已绑定 MMD skill"
+            return True, f"⚠️  {MODERATOR_AGENT} 未绑定 MMD skill"
+    
+    return True, f"❌ 未找到 {MODERATOR_AGENT} agent"
+
+
+def auto_fix_moderator_skill(config):
+    """自动绑定 MMD skill 到 moderator agent"""
+    global MODERATOR_AGENT
+    agents_list = config.get('agents', {}).get('list', [])
+    skill_path = get_skill_path_for_binding()
+    
+    for agent in agents_list:
+        if agent.get('id') == MODERATOR_AGENT:
+            if 'skills' not in agent:
+                agent['skills'] = []
+            if skill_path not in agent['skills']:
+                agent['skills'].append(skill_path)
+            break
+    return config
+
+
+def verify_moderator_skill_bound():
+    """验证 skill 是否已绑定到 moderator"""
+    try:
+        config = load_openclaw_config()
+        agents_list = config.get('agents', {}).get('list', [])
+        skill_path = get_skill_path_for_binding()
+        expanded_path = os.path.expanduser(skill_path)
+        
+        for agent in agents_list:
+            if agent.get('id') == MODERATOR_AGENT:
+                skills = agent.get('skills', [])
+                for s in skills:
+                    if s == skill_path or s == expanded_path or os.path.expanduser(s) == expanded_path:
+                        return True, "✅ MMD skill 绑定验证通过"
+                return False, "❌ MMD skill 未绑定"
+        return False, f"❌ 未找到 {MODERATOR_AGENT} agent"
+    except Exception as e:
+        return False, f"❌ 验证失败：{str(e)}"
+
+
+def get_feishu_capabilities_preview(config):
+    """生成飞书 capabilities 改动的预览"""
+    feishu = config.get('channels', {}).get('feishu', {})
+    current = feishu.get('capabilities', [])
+    
+    preview_lines = []
+    preview_lines.append("  改动预览:")
+    preview_lines.append("")
+    
+    if not current:
+        preview_lines.append('    channels.feishu.capabilities = ["inlineButtons"]')
+    elif isinstance(current, list):
+        preview_lines.append(f"    channels.feishu.capabilities: {current}")
+        preview_lines.append("                               ↓")
+        new_val = current + ['inlineButtons'] if 'inlineButtons' not in current else current
+        preview_lines.append(f"                               {new_val}")
+    else:
+        preview_lines.append(f"    channels.feishu.capabilities: {current} (类型错误，应为数组)")
+    
+    preview_lines.append("")
+    return "\n".join(preview_lines)
+
+
+def get_skill_bind_preview(config):
+    """生成 skill 绑定改动的预览"""
+    global MODERATOR_AGENT
+    agents_list = config.get('agents', {}).get('list', [])
+    skill_path = get_skill_path_for_binding()
+    
+    preview_lines = []
+    preview_lines.append("  改动预览:")
+    preview_lines.append("")
+    
+    for agent in agents_list:
+        if agent.get('id') == MODERATOR_AGENT:
+            current_skills = agent.get('skills', [])
+            agent_idx = agents_list.index(agent)
+            
+            if not current_skills:
+                preview_lines.append(f'    agents.list[{agent_idx}].skills = ["{skill_path}"]')
+            else:
+                preview_lines.append(f"    agents.list[{agent_idx}].skills: {current_skills}")
+                preview_lines.append("                                 ↓")
+                new_skills = current_skills + [skill_path] if skill_path not in current_skills else current_skills
+                preview_lines.append(f"                                 {new_skills}")
+            break
+    
+    preview_lines.append("")
+    preview_lines.append(f"  skill 路径: {skill_path}")
+    preview_lines.append("")
+    
+    return "\n".join(preview_lines)
+
+
+def print_skill_bind_manual_instructions():
+    """打印 skill 绑定的手动操作指南"""
+    skill_path = get_skill_path_for_binding()
+    print()
+    print("-" * 60)
+    print("  手动修改指南")
+    print("-" * 60)
+    print()
+    print(f"1. 打开配置文件: {OPENCLAW_CONFIG}")
+    print()
+    print("2. 找到 agents.list 中 moderator agent 的配置，添加 skills 字段:")
+    print()
+    print("   {\n", end="")
+    print(f'     "id": "{MODERATOR_AGENT}",\n', end="")
+    print(f'     "skills": ["{skill_path}"],\n', end="")
+    print("     ...其他字段...\n", end="")
+    print("   }")
+    print()
+    print("3. 保存文件")
+    print()
+    print("4. 重启 Gateway:")
+    print("   openclaw gateway restart")
+    print()
+    print("-" * 60)
+
+
 def verify_feishu_capabilities():
     """验证飞书 capabilities 配置"""
     try:
@@ -559,6 +701,94 @@ def main():
             print()
     else:
         print("[2/6] 跳过（已配置）")
+        print()
+
+    # Step 2b: 检查 skill 绑定
+    print("[2b/6] 检查 MMD Skill 绑定...")
+    try:
+        config = load_openclaw_config()
+    except Exception as e:
+        print(f"   ❌ 读取配置失败: {str(e)}")
+        return
+    
+    needs_fix_skill, skill_status = check_moderator_skill_bound(config)
+    if not needs_fix_skill:
+        print(f"  {skill_status}")
+    else:
+        print(f"  {skill_status}")
+    print()
+
+    if needs_fix_skill:
+        print("-" * 60)
+        print("  ⚠️  检测到需要配置项")
+        print("-" * 60)
+        print()
+        print("  missing: agents.list[moderator].skills")
+        print(f'  required: ["{get_skill_path_for_binding()}"]')
+        print("  reason: MMD skill 未绑定到主持人 agent，无法正常执行讨论协议")
+        print()
+        print(get_skill_bind_preview(config))
+        print("-" * 60)
+        print("  请选择操作方式")
+        print("-" * 60)
+        print()
+        print("  [1] 程序自动修复（推荐）")
+        print("  [2] 手动修改")
+        print("  [3] 跳过（稍后手动修改）")
+        print()
+        
+        while True:
+            choice = input("请输入选项 [1/2/3]: ").strip()
+            if choice in ['1', '2', '3']:
+                break
+            print("请输入 1、2 或 3")
+        
+        print()
+        
+        if choice == '1':
+            print("[3/6] 备份 OpenClaw 配置...")
+            backup_path = backup_file(OPENCLAW_CONFIG)
+            print(f"   ✅ 备份已保存: {backup_path}")
+            print()
+            
+            print("[4/6] 应用配置修改...")
+            config = auto_fix_moderator_skill(config)
+            try:
+                save_openclaw_config(config)
+                print("   ✅ 配置已写入")
+            except Exception as e:
+                print(f"   ❌ 写入失败: {str(e)}")
+                return
+            print()
+            
+            print("[5/6] 验证配置...")
+            success, message = verify_moderator_skill_bound()
+            print(f"   {message}")
+            print()
+            
+            if not success:
+                print("⚠️  配置验证失败，请检查备份文件并手动修复")
+                return
+                
+        elif choice == '2':
+            print_skill_bind_manual_instructions()
+            print()
+            input("请手动完成上述修改，完成后按 Enter 继续...")
+            print()
+            config = load_openclaw_config()
+            needs_fix, status = check_moderator_skill_bound(config)
+            print(f"   状态: {status}")
+            print()
+            
+            if needs_fix:
+                print("⚠️  配置仍未修改，跳过此步骤")
+                print()
+        
+        elif choice == '3':
+            print("⏭️  跳过 Skill 绑定")
+            print()
+    else:
+        print("[2b/6] 跳过（已绑定）")
         print()
     
     # Step 3: 设置讨论目录
