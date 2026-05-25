@@ -771,14 +771,14 @@ def main():
         print("  ✅ 飞书 capabilities 已配置")
     else:
         print(f"  ⚠️  {feishu_status}")
-        items_to_fix.append({'name': 'feishu_capabilities', 'needs_fix': needs_feishu})
+        items_to_fix.append({'name': 'feishu_capabilities'})
     
     needs_skill, skill_status = check_moderator_skill_bound(config)
     if not needs_skill:
         print(f"  {skill_status}")
     else:
         print(f"  {skill_status}")
-        items_to_fix.append({'name': 'skill_binding', 'needs_fix': needs_skill})
+        items_to_fix.append({'name': 'skill_binding'})
     
     print()
     
