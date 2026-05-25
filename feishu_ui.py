@@ -2,11 +2,27 @@
 MMD 飞书 UI 组件
 生成飞书 Interactive Card payload
 
-使用方法：
-from feishu_ui import generate_participant_selector_card, generate_config_card
+支持两种交互模式：
+1. 文字输入模式（无需公网）：
+   - generate_participant_selector_card: 展示参与者列表
+   - 用户回复编号选择，如 1,3,5
 
-card = generate_participant_selector_card("微服务架构选型")
-# 使用 message tool 发送卡片到飞书
+2. 表情回应模式（无需公网，推荐）：
+   - generate_selection_intro_card: 发引导卡片
+   - generate_participant_vote_cards: 每人一条消息
+   - 用户对想选的人点 👍
+   - agent 用 message(action="reactions") 读取反应
+
+使用示例（表情回应模式）：
+from feishu_ui import generate_selection_intro_card, generate_participant_vote_cards, generate_selection_summary_text
+
+intro_card = generate_selection_intro_card("微服务架构选型")
+vote_cards = generate_participant_vote_cards()
+# 发送 intro_card 和每条 vote_card
+# 用户点 👍 后，用 message(action="reactions") 读取
+selected = ["后端码农", "前端码农"]  # 从 reactions 解析
+summary = generate_selection_summary_text(selected)
+# 发送汇总给用户确认
 """
 
 import json
@@ -321,3 +337,100 @@ def generate_final_report_card(discussion_id: str, meta: dict,
     })
     
     return {"config": {"wide_screen_mode": True}, "elements": elements}
+
+
+def generate_selection_intro_card(topic: str = None) -> dict:
+    """
+    生成选择引导卡片（表情回应模式）
+    
+    交互流程：
+    1. 发这条引导卡片（generate_selection_intro_card）
+    2. 再发 generate_participant_vote_cards() 的每条消息
+    3. 用户对每个参与者的消息点 👍 表示选择
+    4. 收集完后 agent 读取反应确定名单
+    
+    Returns:
+        dict: 飞书 interactive card payload
+    """
+    participants = _get_participants(skill_root)
+    
+    if topic:
+        intro_text = (f"**📋 发起讨论：{topic}**\n\n"
+                      "请选择参与专家：\n"
+                      "对每位专家的消息点 👍 表示选择\n"
+                      "全部选好后回复「确认」开始讨论")
+    else:
+        intro_text = ("**📋 请选择参与讨论的专家（可多选）：**\n\n"
+                      "对每位专家的消息点 👍 表示选择\n"
+                      "全部选好后回复「确认」开始讨论")
+    
+    elements = [
+        {"tag": "markdown", "content": intro_text},
+        {"tag": "hr"},
+        {"tag": "markdown", "content": f"**可选专家（{len(participants)} 人）：**"}
+    ]
+    
+    # 列出所有专家（作为预览）
+    for p in participants:
+        elements.append({"tag": "markdown", "content": f"• {p['name']}"})
+    
+    elements.append({"tag": "hr"})
+    elements.append({"tag": "markdown", "content": "👇 下方每位专家一条消息，请逐一选择 👇"})
+    
+    return {"config": {"wide_screen_mode": True}, "elements": elements}
+
+
+def generate_participant_vote_cards() -> list:
+    """
+    生成每个参与者的投票卡片（表情回应模式）
+    
+    每条消息对应一个参与者，用户对该消息点 👍 表示选择
+    返回消息列表，agent 逐一发送
+    
+    Returns:
+        list[dict]: 每个元素为 {"card": card_payload, "agentId": xxx, "name": xxx}
+    """
+    participants = _get_participants(skill_root)
+    
+    cards = []
+    for p in participants:
+        card = {
+            "config": {"wide_screen_mode": True},
+            "elements": [
+                {"tag": "markdown", "content": f"**👤 {p['name']}**"},
+                {"tag": "markdown", "content": f"Agent: `{p['agentId']}`"},
+                {"tag": "hr"},
+                {"tag": "markdown", "content": "点 👍 邀请参与讨论"},
+                {"tag": "markdown", "content": "（再点一次 👍 可取消选择）"}
+            ]
+        }
+        cards.append({
+            "card": card,
+            "agentId": p['agentId'],
+            "name": p['name']
+        })
+    
+    return cards
+
+
+def generate_selection_summary_text(selected_names: list) -> str:
+    """
+    生成选择汇总文字（用于确认消息）
+    
+    Args:
+        selected_names: 被选中的参与者名字列表
+    
+    Returns:
+        str: 汇总文字
+    """
+    if not selected_names:
+        return "⚠️ 暂未选择任何专家，请先对想邀请的专家点 👍"
+    
+    lines = ["**✅ 已选择参与专家：**"]
+    for name in selected_names:
+        lines.append(f"- {name}")
+    
+    lines.append("")
+    lines.append("回复「确认」开始讨论，或继续调整选择。")
+    
+    return "\n".join(lines)
