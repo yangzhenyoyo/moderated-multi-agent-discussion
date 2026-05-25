@@ -722,6 +722,7 @@ def main():
     # Step 0: 选择/确认 moderator agent
     print("[0/6] 配置 Moderator Agent...")
     global MODERATOR_AGENT
+    global backup_path
     existing_mmd = load_mmd_config(skill_root)
     if existing_mmd.get('moderator_agent'):
         MODERATOR_AGENT = existing_mmd['moderator_agent']
