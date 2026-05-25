@@ -52,9 +52,10 @@ def _get_name_aliases(skill_root: str) -> dict:
     return config.get('name_aliases', {})
 
 
-def parse_participant_input(user_input: str, participants: list = None, aliases: dict = None) -> list:
+
+def parse_participant_input(user_input: str, participants: list = None, aliases: dict = None) -> tuple:
     """
-    解析用户输入，返回匹配的参与者列表
+    解析用户输入，返回匹配的参与者列表和未匹配的输入
     
     支持两种输入方式：
     1. 字母选择：如 "ab"、"adg"
@@ -66,7 +67,7 @@ def parse_participant_input(user_input: str, participants: list = None, aliases:
         aliases: 别名映射（如果为 None，从 config.json 读取）
     
     Returns:
-        list: 匹配的参与者列表
+        tuple: (匹配的参与者列表, 未匹配的输入列表)
     """
     import re
     
@@ -76,24 +77,31 @@ def parse_participant_input(user_input: str, participants: list = None, aliases:
         aliases = _get_name_aliases(skill_root)
     
     selected = []
+    unmatched = []
     user_input = user_input.strip()
     
     if not user_input:
-        return selected
+        return selected, unmatched
     
-    # 1. 尝试字母解析
-    letters = [c for c in user_input.lower() if c.isalpha()]
-    if letters:
-        for letter in letters:
+    # 1. 字母解析：提取所有 a-z 字母序列
+    letter_chars = set('abcdefghijklmnopqrstuvwxyz')
+    # 找出所有连续的字母序列
+    letter_sequences = re.findall(r'[a-z]+', user_input.lower())
+    
+    for seq in letter_sequences:
+        for letter in seq:
             idx = ord(letter) - ord('a')
             if 0 <= idx < len(participants):
                 p = participants[idx]
                 if p not in selected:
                     selected.append(p)
     
-    # 2. 自然语言解析（按分隔符切分）
-    # 支持的分隔符：和、与、、（中文逗号）、,（英文逗号）、空格、；；；（中文分号）
-    parts = re.split(r'[,，、和与和；；\s]+', user_input)
+    # 2. 自然语言解析：先用分隔符切分，然后匹配
+    # 先把字母序列替换成空格，避免干扰
+    text_without_letters = re.sub(r'[a-z]+', ' ', user_input)
+    # 分隔符：和、与、、（中文逗号）、,（英文逗号）、空格、；（中文分号）
+    parts = re.split(r'[,，、和与和；\s]+', text_without_letters)
+    
     for part in parts:
         part = part.strip()
         if not part:
@@ -106,12 +114,17 @@ def parse_participant_input(user_input: str, participants: list = None, aliases:
             name = part
         
         # 匹配参与者（包含匹配）
+        found = False
         for p in participants:
             if name in p['name'] or p['name'] in name:
                 if p not in selected:
                     selected.append(p)
+                found = True
+        
+        if not found and name not in ['', ' ']:
+            unmatched.append(part)
     
-    return selected
+    return selected, unmatched
 
 
 def format_participant_names(participants: list) -> str:
