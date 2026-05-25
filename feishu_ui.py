@@ -44,6 +44,92 @@ def _get_defaults(skill_root: str) -> dict:
     }
 
 
+def _get_name_aliases(skill_root: str) -> dict:
+    """获取名字别名映射"""
+    config_path = os.path.join(skill_root, 'config.json')
+    with open(config_path, 'r', encoding='utf-8') as f:
+        config = json.load(f)
+    return config.get('name_aliases', {})
+
+
+def parse_participant_input(user_input: str, participants: list = None, aliases: dict = None) -> list:
+    """
+    解析用户输入，返回匹配的参与者列表
+    
+    支持两种输入方式：
+    1. 字母选择：如 "ab"、"adg"
+    2. 自然语言：如 "后端和前端"、"后端、前端"
+    
+    Args:
+        user_input: 用户输入字符串
+        participants: 参与者列表（如果为 None，从 config.json 读取）
+        aliases: 别名映射（如果为 None，从 config.json 读取）
+    
+    Returns:
+        list: 匹配的参与者列表
+    """
+    import re
+    
+    if participants is None:
+        participants = _get_participants(skill_root)
+    if aliases is None:
+        aliases = _get_name_aliases(skill_root)
+    
+    selected = []
+    user_input = user_input.strip()
+    
+    if not user_input:
+        return selected
+    
+    # 1. 尝试字母解析
+    letters = [c for c in user_input.lower() if c.isalpha()]
+    if letters:
+        for letter in letters:
+            idx = ord(letter) - ord('a')
+            if 0 <= idx < len(participants):
+                p = participants[idx]
+                if p not in selected:
+                    selected.append(p)
+    
+    # 2. 自然语言解析（按分隔符切分）
+    # 支持的分隔符：和、与、、（中文逗号）、,（英文逗号）、空格、；；；（中文分号）
+    parts = re.split(r'[,，、和与和；；\s]+', user_input)
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        
+        # 别名映射
+        if part in aliases:
+            name = aliases[part]
+        else:
+            name = part
+        
+        # 匹配参与者（包含匹配）
+        for p in participants:
+            if name in p['name'] or p['name'] in name:
+                if p not in selected:
+                    selected.append(p)
+    
+    return selected
+
+
+def format_participant_names(participants: list) -> str:
+    """
+    格式化参与者名字列表
+    
+    Args:
+        participants: 参与者列表
+    
+    Returns:
+        str: 格式化字符串，如 "后端码农 + 前端码农"
+    """
+    if not participants:
+        return ""
+    names = [p['name'] for p in participants]
+    return " + ".join(names)
+
+
 def generate_participant_selector_card(topic: str = None) -> dict:
     """
     生成参与者选择器的飞书卡片（字母选择模式）
