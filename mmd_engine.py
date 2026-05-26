@@ -10,6 +10,12 @@ import traceback
 from datetime import datetime
 from typing import List, Dict, Optional
 
+
+def _get_openclaw_home() -> str:
+    """获取 OpenClaw 根目录（优先 OPENCLAW_STATE_DIR 环境变量）"""
+    return os.path.expanduser(os.environ.get('OPENCLAW_STATE_DIR', '~/.openclaw'))
+
+
 class MMDEngine:
     """MMD 讨论引擎"""
 
@@ -873,7 +879,7 @@ class MMDEngine:
         """从 openclaw 配置中读取飞书凭据"""
         try:
             import json as _json
-            config_path = os.path.join(os.path.expanduser("~/.openclaw"), "openclaw.json")
+            config_path = os.path.join(_get_openclaw_home(), "openclaw.json")
             with open(config_path) as f:
                 oc_cfg = _json.load(f)
             master = self.config.get('moderator_agent', 'discussion-master')
@@ -894,7 +900,7 @@ class MMDEngine:
         try:
             import json as _json
             sessions_path = os.path.join(
-                os.path.expanduser("~/.openclaw/agents"),
+                _get_openclaw_home(), "agents",
                 self.config.get('moderator_agent', 'discussion-master'),
                 "sessions", "sessions.json")
             if not os.path.exists(sessions_path):
@@ -925,6 +931,27 @@ class MMDEngine:
             return candidates[0][1], candidates[0][2]
         except Exception:
             return None, None
+
+    @staticmethod
+    def _get_feishu_bot_name(app_id: str, app_secret: str) -> str:
+        """调用飞书 Bot API 获取机器人显示名称"""
+        try:
+            import urllib.request, json as _json
+            req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
+                headers={"Content-Type": "application/json"})
+            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+            token = resp.get("tenant_access_token", "")
+            if not token:
+                return ""
+            req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/bot/v3/info",
+                headers={"Authorization": f"Bearer {token}"})
+            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+            return resp.get("bot", {}).get("app_name", "")
+        except Exception:
+            return ""
 
     def _load_meta(self, discussion_id: str) -> dict:
         """加载讨论元数据"""

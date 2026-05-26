@@ -16,8 +16,12 @@ import shutil
 from datetime import datetime
 
 # 路径配置
-OPENCLAW_CONFIG = os.path.expanduser("~/.openclaw/openclaw.json")
-BACKUP_DIR = os.path.expanduser("~/.openclaw/backup")
+def _get_openclaw_home():
+    """获取 OpenClaw 根目录（优先 OPENCLAW_STATE_DIR 环境变量）"""
+    return os.path.expanduser(os.environ.get('OPENCLAW_STATE_DIR', '~/.openclaw'))
+
+OPENCLAW_CONFIG = os.path.join(_get_openclaw_home(), "openclaw.json")
+BACKUP_DIR = os.path.join(_get_openclaw_home(), "backup")
 
 # 主持人 agent（运行时动态从 config.json 读取）
 MODERATOR_AGENT = ''
@@ -497,7 +501,7 @@ def _handle_soul_routing(config, backup_path):
 
 def get_skill_path_for_binding():
     """获取用于绑定到 agent 的 skill 路径"""
-    return "~/.openclaw/skills/moderated-multi-agent-discussion"
+    return os.path.join(_get_openclaw_home(), "skills", "moderated-multi-agent-discussion")
 
 
 def resolve_engine_path():
@@ -564,7 +568,7 @@ def process_soul_placeholder():
 
 
 def copy_skill_files(skill_root):
-    """复制技能文件到 ~/.openclaw/skills/moderated-multi-agent-discussion/"""
+    """复制技能文件到 OpenClaw skill 目录"""
     skill_dir = os.path.expanduser(get_skill_path_for_binding())
     os.makedirs(skill_dir, exist_ok=True)
 
@@ -1059,7 +1063,7 @@ def detect_openclaw_path():
     common_paths = [
         '/usr/local/bin/openclaw',
         '/opt/homebrew/bin/openclaw',
-        os.path.expanduser('~/.openclaw/bin/openclaw'),
+        os.path.join(_get_openclaw_home(), "bin", "openclaw"),
         os.path.expanduser('~/.npm-global/bin/openclaw'),
     ]
 
@@ -1152,6 +1156,40 @@ def select_moderator(config):
             pass
         print(f"请输入 1-{len(feishu_agents)} 之间的数字")
     
+def sync_feishu_names(skill_root) -> int:
+    """同步飞书机器人显示名称到 config.json participants"""
+    try:
+        from mmd_engine import MMDEngine
+    except ImportError:
+        print("   ⚠️  无法导入 MMDEngine，跳过飞书名称同步")
+        return 0
+
+    config = load_mmd_config(skill_root)
+    oc_config = load_openclaw_config()
+    feishu_accounts = oc_config.get('channels', {}).get('feishu', {}).get('accounts', {})
+
+    updated = 0
+    participants = config.get('participants', [])
+    for p in participants:
+        acct_id = p.get('accountId', '')
+        if not acct_id:
+            continue
+        acct = feishu_accounts.get(acct_id, {})
+        app_id = acct.get('appId', '')
+        app_secret = acct.get('appSecret', '')
+        if not app_id or not app_secret:
+            continue
+        bot_name = MMDEngine._get_feishu_bot_name(app_id, app_secret)
+        if bot_name:
+            p['feishu_name'] = bot_name
+            updated += 1
+            print(f"   ✅ {p['name']} → {bot_name}")
+
+    if updated > 0:
+        save_mmd_config(skill_root, {'participants': participants})
+    return updated
+
+
 def main():
     print_banner()
     
@@ -1275,24 +1313,33 @@ def main():
         print()
     
     # Step 3: 设置讨论目录
-    print("[3/6] 创建讨论记录目录...")
+    print("[3/7] 创建讨论记录目录...")
     discussions_path = setup_discussions_directory(skill_root)
     print(f"   ✅ 目录已创建: {discussions_path}")
     print()
     
     # Step 4: 更新配置
-    print("[4/6] 更新配置文件...")
+    print("[4/7] 更新配置文件...")
     config_path = update_config_storage_path(skill_root)
     print(f"   ✅ 配置已更新: {config_path}")
     print()
     
     # Step 5: 部署技能文件
-    print("[5/6] 部署技能文件...")
+    print("[5/7] 部署技能文件...")
     copy_skill_files(skill_root)
     process_skill_placeholder()
     process_soul_placeholder()
     print()
-    
+
+    # Step 6: 同步飞书机器人名称
+    print("[6/7] 同步飞书机器人名称...")
+    synced = sync_feishu_names(skill_root)
+    if synced:
+        print(f"   ✅ 已同步 {synced} 个飞书机器人名称到配置")
+    else:
+        print("   ℹ️  无需同步或跳过")
+    print()
+
     # 完成
     print("=" * 60)
     print("  ✅ MMD 技能安装完成")

@@ -75,47 +75,56 @@
     {
       "name": "后端码农",
       "agentId": "backend-engineer",
-      "accountId": "be"
+      "accountId": "be",
+      "feishu_name": "后端码农"
     },
     {
       "name": "前端码农",
       "agentId": "frontend-engineer",
-      "accountId": "fe"
+      "accountId": "fe",
+      "feishu_name": "前端码农"
     },
     {
       "name": "需求分析大师",
       "agentId": "requirements-analyst",
-      "accountId": "ra"
+      "accountId": "ra",
+      "feishu_name": "需求分析大师"
     },
     {
       "name": "产品经理",
       "agentId": "product-manager",
-      "accountId": "pm"
+      "accountId": "pm",
+      "feishu_name": "产品经理"
     },
     {
       "name": "项目经理",
       "agentId": "project-manager",
-      "accountId": "pmgr"
+      "accountId": "pmgr",
+      "feishu_name": "项目经理"
     },
     {
       "name": "测试大师",
       "agentId": "test-engineer",
-      "accountId": "qa"
+      "accountId": "qa",
+      "feishu_name": "测试大神"
     },
     {
       "name": "老马",
       "agentId": "musk",
-      "accountId": "musk"
+      "accountId": "musk",
+      "feishu_name": "Musk-战略顾问"
     },
     {
       "name": "架构师",
       "agentId": "architect",
-      "accountId": "arch"
+      "accountId": "arch",
+      "feishu_name": "全能架构师"
     },
     {
       "name": "后端工程师",
       "agentId": "backend-engineer",
-      "accountId": "be"
+      "accountId": "be",
+      "feishu_name": "后端码农"
     }
   ],
   "openclaw_path": "/Users/yangzhen/.npm-global/bin/openclaw"
