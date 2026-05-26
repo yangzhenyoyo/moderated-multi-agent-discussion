@@ -1212,7 +1212,7 @@ def select_moderator(config):
     print()
 
     for i, a in enumerate(feishu_agents, 1):
-        print(f"  [{i}] {a['id']} ({a['feishu_name']})")
+        print(f"  [{i}] {a['id']} ({a['name']})")
 
     print()
 

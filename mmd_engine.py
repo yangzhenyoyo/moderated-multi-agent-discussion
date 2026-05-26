@@ -54,12 +54,12 @@ class MMDEngine:
         return self.config.get('participants', [])
     
     def _get_participant_name(self, agent_id: str) -> str:
-        """根据 agentId 获取中文名称"""
+        """根据 agentId 获取参与者名（优先飞书名）"""
         participants = self._get_participants()
         for p in participants:
             if p.get('agentId') == agent_id:
-                return p.get('name', agent_id)
-        return agent_id  # 默认返回 id
+                return p.get('feishu_name', '') or p.get('name', agent_id)
+        return agent_id
     
     def _get_agent_id(self, name: str) -> Optional[str]:
         """根据参与者名称（中文名或 agentId）获取 agentId"""
@@ -679,7 +679,10 @@ class MMDEngine:
 
         self.update_discussion_status(discussion_id, 'active', current_round=current_round)
         display_names = [self._format_participant_display(n) for n in participant_names]
-        self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(display_names)}\n轮数：{max_rounds} 轮")
+        if current_round > 0:
+            self._feishu_send_message(f"🔄 讨论继续（第 {current_round + 1}/{max_rounds} 轮）")
+        else:
+            self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(display_names)}\n轮数：{max_rounds} 轮")
 
         try:
             while current_round < max_rounds and not consensus_reached:
@@ -700,7 +703,7 @@ class MMDEngine:
                 for name in participant_names:
                     agent_id = self._get_agent_id(name)
                     if not agent_id:
-                        self._feishu_send_message(f"⚠️ 未找到 {name} 的 agentId，跳过")
+                        self._feishu_send_message(f"⚠️ 未找到 {self._format_participant_display(name)} 的 agent 配置，跳过")
                         continue
 
                     prompt = self._build_spawn_prompt(
@@ -721,7 +724,8 @@ class MMDEngine:
                     if name not in participant_inputs:
                         continue
                     response = participant_inputs[name]
-                    self._feishu_send_message(f"🔵 {name} 开始发言...\n\n{response.strip()}\n\n✅ {name} 发言完毕")
+                    display = self._format_participant_display(name)
+                    self._feishu_send_message(f"🔵 {display} 开始发言...\n\n{response.strip()}\n\n✅ {display} 发言完毕")
                 self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
 
                 # 共识检测
@@ -815,6 +819,7 @@ class MMDEngine:
         import subprocess
         import json as _json
 
+        agent_name = self._get_participant_name(agent_id)
         try:
             cmd = self._get_openclaw_cmd()
             result = subprocess.run(
@@ -822,22 +827,21 @@ class MMDEngine:
                  "--message", prompt, "--json"],
                 capture_output=True, text=True, timeout=timeout
             )
-
             if result.returncode != 0:
                 err = result.stderr.strip() or f"exit code {result.returncode}"
-                return f"[{agent_id} 响应异常：{err}]"
+                return f"[{agent_name} ({agent_id}) 响应异常：{err}]"
 
             data = _json.loads(result.stdout)
             payloads = data.get('result', {}).get('payloads', [])
             if payloads and payloads[0].get('text'):
                 return payloads[0]['text']
 
-            return f"[{agent_id} 未返回有效内容]"
+            return f"[{agent_name} ({agent_id}) 未返回有效内容]"
 
         except subprocess.TimeoutExpired:
-            return f"[{agent_id} 响应超时（{timeout}秒）]"
+            return f"[{agent_name} ({agent_id}) 响应超时（{timeout}秒）]"
         except _json.JSONDecodeError:
-            return f"[{agent_id} 响应解析失败]"
+            return f"[{agent_name} ({agent_id}) 响应解析失败]"
         except FileNotFoundError:
             return "[Error: openclaw 命令未找到]"
         except Exception as e:
@@ -1070,7 +1074,7 @@ class MMDEngine:
                 'round': meta['_step_round'],
                 'max_rounds': max_rounds,
                 'participant': name,
-                'response': f'[未找到 {name} 的 agentId]',
+                'response': f'[未找到 {self._format_participant_display(name)} 的 agent 配置]',
                 'round_start': meta['_step_idx'] == 1,
                 'hint': '跳过该参与者，继续步进',
             }
