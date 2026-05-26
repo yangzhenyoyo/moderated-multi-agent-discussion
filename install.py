@@ -1042,7 +1042,7 @@ def save_mmd_config(skill_root, config):
 
 
 def detect_openclaw_path():
-    """检测 openclaw 命令路径（环境变量优先 → PATH → 用户交互）"""
+    """检测 openclaw 命令路径（环境变量优先 → PATH → 常见位置 → 用户交互）"""
     import shutil
 
     # 1. 环境变量最优先
@@ -1055,27 +1055,43 @@ def detect_openclaw_path():
     if found:
         return found
 
-    # 3. 交互式选择（仅安装时触发，不硬编码路径）
+    # 3. 常见安装路径（安装时用于提示用户，不算硬编码）
+    common_paths = [
+        '/usr/local/bin/openclaw',
+        '/opt/homebrew/bin/openclaw',
+        os.path.expanduser('~/.openclaw/bin/openclaw'),
+        os.path.expanduser('~/.npm-global/bin/openclaw'),
+    ]
+
     print("   ⚠️  openclaw 命令不在系统 PATH 中")
     print()
     print("     请选择或输入 openclaw 命令的路径：")
     print()
 
-    options = []
-    print(f"     [1] 手动输入路径")
+    options = common_paths.copy()
+    for i, p in enumerate(options, 1):
+        flag = " ✓" if os.path.exists(p) else ""
+        print(f"     [{i}] {p}{flag}")
+
+    print(f"     [{len(options) + 1}] 手动输入路径")
     print()
 
     while True:
-        choice = input("  请输入选项 [1]: ").strip()
-        if choice == '1' or not choice:
-            manual = input("     请输入完整路径: ").strip()
-            if manual:
-                return os.path.expanduser(manual)
-        else:
-            print("     请输入 1 或直接输入路径")
-            custom = input("     完整路径: ").strip()
-            if custom:
-                return os.path.expanduser(custom)
+        choice = input("  请输入选项 [1-{}]: ".format(len(options) + 1)).strip()
+        if choice.isdigit():
+            idx = int(choice) - 1
+            if 0 <= idx < len(options):
+                selected = options[idx]
+                if os.path.exists(selected):
+                    return selected
+                retry = input("     路径不存在，确认仍使用？[y/N]: ").strip().lower()
+                if retry == 'y':
+                    return selected
+            elif idx == len(options):
+                manual = input("     请输入完整路径: ").strip()
+                if manual:
+                    return os.path.expanduser(manual)
+        print("     请重新选择")
 
 def get_feishu_agents(config):
     """获取配置了飞书的 agents"""
@@ -1224,7 +1240,8 @@ def main():
     
     # 检查 openclaw 命令路径
     openclaw_path = detect_openclaw_path()
-    print(f"   ✅ openclaw 路径已检测: {openclaw_path}")
+    save_mmd_config(skill_root, {'openclaw_path': openclaw_path})
+    print(f"   ✅ openclaw 路径已保存: {openclaw_path}")
     
     print()
     
