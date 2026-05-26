@@ -578,6 +578,10 @@ def copy_skill_files(skill_root):
         src = os.path.join(skill_root, fname)
         dst = os.path.join(skill_dir, fname)
         if os.path.exists(src):
+            if os.path.realpath(src) == os.path.realpath(dst):
+                print(f"   ℹ️  {fname} 已是最新（来源和目标相同）")
+                copied += 1
+                continue
             shutil.copy2(src, dst)
             copied += 1
             print(f"   ✅ {fname}")
@@ -1324,9 +1328,8 @@ def main():
     print(f"   ✅ 配置已更新: {config_path}")
     print()
     
-    # Step 5: 部署技能文件
-    print("[5/7] 部署技能文件...")
-    copy_skill_files(skill_root)
+    # Step 5: 处理引擎路径占位符
+    print("[5/7] 处理引擎路径占位符...")
     process_skill_placeholder()
     process_soul_placeholder()
     print()

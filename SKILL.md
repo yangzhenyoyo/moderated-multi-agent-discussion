@@ -83,17 +83,17 @@ Agent：✅ 已更新为4轮
 
 ### 1.2 执行讨论（引擎全自动，逐人直接发到群）
 
-**引擎路径占位符**：`__ENGINE_PATH__`（install.py 安装时自动替换为实际路径）
+**引擎路径占位符**：`/Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py`（install.py 安装时自动替换为实际路径）
 
 用户确认后，**只调一次 `exec("spawn")`**，引擎全权负责调度参与者并直接发消息到飞书群。你不需要做任何转发。
 
 **步骤**：
 
 ```
-1. exec("python3 __ENGINE_PATH__ create <topic> <参与者1,参与者2,...> [max_rounds]")
+1. exec("python3 /Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py create <topic> <参与者1,参与者2,...> [max_rounds]")
    ← 返回 discussion_id
 
-2. exec("python3 __ENGINE_PATH__ spawn <discussion_id>")
+2. exec("python3 /Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py spawn <discussion_id>")
    ← 引擎自动执行所有轮次，每完成一个参与者直接发消息到飞书群：
       🔵 老马 开始发言...
       {发言内容}
