@@ -1,5 +1,5 @@
 {
-  "moderator_agent": "",
+  "moderator_agent": "discussion-master",
   "defaults": {
     "max_rounds": {
       "value": 5,
@@ -62,5 +62,5 @@
     "format": "structured"
   },
   "participants": [],
-  "openclaw_path": ""
+  "openclaw_path": "/Users/yangzhen/.npm-global/bin/openclaw"
 }

@@ -1263,6 +1263,39 @@ def sync_feishu_names(skill_root) -> int:
     return updated
 
 
+def _collect_aliases(skill_root):
+    """交互步骤：为参与者录入常用别名（如"老马"→"musk"）"""
+    config = load_mmd_config(skill_root)
+    participants = config.get('participants', [])
+    if not participants:
+        return 0
+
+    count = 0
+    print()
+    print("  ⚠️  以下参与者可录入常用别名，聊天时用别名也能找到对应的 agent。")
+    print("  （如：老马 / 马哥 → musk，直接回车跳过）")
+    print()
+    for p in participants:
+        name = p.get('feishu_name') or p.get('name', p.get('agentId', ''))
+        default = ''
+        if p.get('aliases'):
+            default = ','.join(p['aliases'])
+        prompt_text = f"  {name} (agentId={p['agentId']}) 别名："
+        if default:
+            prompt_text += f"[{default}] "
+        alias_input = input(prompt_text).strip()
+        if alias_input:
+            p['aliases'] = [a.strip() for a in alias_input.replace('，', ',').split(',') if a.strip()]
+            count += 1
+        elif default:
+            # 保留已有别名
+            count += 1
+
+    if count > 0:
+        save_mmd_config(skill_root, {'participants': participants})
+    return count
+
+
 def main():
     print_banner()
     
@@ -1412,7 +1445,17 @@ def main():
         print("   ℹ️  无需同步或跳过")
     print()
 
-    # 完成
+    # Step 7: 录入别名
+    print("[7/7] 录入参与者别名...")
+    alias_count = _collect_aliases(skill_root)
+    if alias_count:
+        print(f"   ✅ 已录入别名")
+    else:
+        print("   ℹ️  无需录入或跳过")
+    print()
+
+    # 完成（改 7→8）
+    step_count = 7
     print("=" * 60)
     print("  ✅ MMD 技能安装完成")
     print("=" * 60)

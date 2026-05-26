@@ -6,6 +6,8 @@ MMD 轮次控制执行器
 
 import json
 import os
+import signal
+import time
 import traceback
 from datetime import datetime
 from typing import List, Dict, Optional
@@ -62,19 +64,41 @@ class MMDEngine:
         return agent_id
     
     def _get_agent_id(self, name: str) -> Optional[str]:
-        """根据参与者名称（中文名或 agentId）获取 agentId"""
-        for p in self.config.get('participants', []):
-            if p.get('name') == name or p.get('agentId') == name:
-                return p.get('agentId')
-        return None
+        """根据名称查找参与者，返回 agentId（支持模糊匹配）"""
+        p = self._lookup_participant(name)
+        return p.get('agentId') if p else None
 
     def _format_participant_display(self, name_or_id: str) -> str:
-        """格式化参与者展示名：优先飞书名/中文名 + agentId"""
-        for p in self.config.get('participants', []):
-            if p.get('name') == name_or_id or p.get('agentId') == name_or_id:
-                display = p.get('feishu_name', '') or p.get('name', '')
-                return f"{display} ({p.get('agentId')})"
+        """格式化参与者展示名：飞书名 (agentId)"""
+        p = self._lookup_participant(name_or_id)
+        if p:
+            display = p.get('feishu_name', '') or p.get('name', '')
+            return f"{display} ({p.get('agentId')})"
         return name_or_id
+
+    def _lookup_participant(self, name_or_id: str) -> Optional[dict]:
+        """统一查找参与者：支持 name / agentId / feishu_name / aliases / 子串匹配"""
+        if not name_or_id:
+            return None
+        key = name_or_id.strip().lower()
+        for p in self.config.get('participants', []):
+            if (p.get('name') and p['name'].strip().lower() == key) \
+               or (p.get('agentId') and p['agentId'].strip().lower() == key) \
+               or (p.get('feishu_name') and p['feishu_name'].strip().lower() == key) \
+               or any(a.strip().lower() == key for a in (p.get('aliases') or [])):
+                return p
+        # 子串匹配（去 emoji，如 "后端" → "后端码农"）
+        import re
+        emoji_pat = re.compile(r'[\U0001F300-\U0001FAFF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF☀-⛿✀-➿]')
+        for p in self.config.get('participants', []):
+            for field in ['name', 'feishu_name', 'agentId']:
+                val = (p.get(field) or '').strip()
+                if not val:
+                    continue
+                clean = emoji_pat.sub('', val).strip().lower()
+                if key in clean or clean in key:
+                    return p
+        return None
 
     def _get_defaults(self) -> dict:
         """获取默认配置"""
@@ -224,7 +248,7 @@ class MMDEngine:
         with open(transcript_path, 'a', encoding='utf-8') as f:
             f.write(f"## 第 {round_num} 轮\n\n")
             for pid, content in participant_inputs.items():
-                f.write(f"### {pid}\n{content}\n\n")
+                f.write(f"### {self._format_participant_display(pid)}\n{content}\n\n")
             f.write("---\n\n")
             f.flush()
             os.fsync(f.fileno())
@@ -672,6 +696,20 @@ class MMDEngine:
         participant_names = meta['participants']
         max_rounds = meta['max_rounds']
 
+        # 防重复启动锁
+        if not self._acquire_spawn_lock(discussion_id):
+            return {
+                'status': 'locked',
+                'discussion_id': discussion_id,
+                'topic': topic,
+                'participants': [self._format_participant_display(n) for n in participant_names],
+                'total_rounds': 0,
+                'max_rounds': max_rounds,
+                'consensus_reached': False,
+                'report_path': None,
+                'rounds': [],
+            }
+
         current_round = meta.get('current_round', 0)
         consensus_reached = False
         round_summaries = []
@@ -706,26 +744,24 @@ class MMDEngine:
                         self._feishu_send_message(f"⚠️ 未找到 {self._format_participant_display(name)} 的 agent 配置，跳过")
                         continue
 
+                    display = self._format_participant_display(name)
+                    self._feishu_send_message(f"🔵 {display} 开始发言...")
+
                     prompt = self._build_spawn_prompt(
                         topic, current_round, max_rounds, name,
                         prev_context, participant_inputs
                     )
-
-                    response = self._call_agent(agent_id, prompt)
+                    agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
+                    response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
                     participant_inputs[name] = response
 
-                # 先落盘（写 transcript + 摘要），确保数据安全再发消息
+                    self._feishu_send_message(f"{response.strip()}\n\n✅ {display} 发言完毕")
+
+
+                # 落盘保存本轮讨论记录
                 summary = self.execute_round(discussion_id, current_round, participant_inputs)
                 round_summaries.append(summary)
                 all_inputs.append(participant_inputs)
-
-                # 落盘成功后再发送飞书消息
-                for name in participant_names:
-                    if name not in participant_inputs:
-                        continue
-                    response = participant_inputs[name]
-                    display = self._format_participant_display(name)
-                    self._feishu_send_message(f"🔵 {display} 开始发言...\n\n{response.strip()}\n\n✅ {display} 发言完毕")
                 self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
 
                 # 共识检测
@@ -742,9 +778,19 @@ class MMDEngine:
                 if consensus_reached:
                     self._feishu_send_message(f"✅ 共识达成，提前结束")
 
-            # 生成最终报告（循环结束后只生成一次）
+            # 生成最终报告并发送到飞书（循环结束后只生成一次）
             report_path = self.generate_final_report(discussion_id, round_summaries)
-            self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成")
+            try:
+                with open(report_path, 'r', encoding='utf-8') as f:
+                    report_content = f.read()
+                # 飞书消息有长度限制，截取前 2000 字符
+                display = report_content[:2000]
+                if len(report_content) > 2000:
+                    display += "\n\n...（完整报告已保存本地）"
+                self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成\n\n{display}")
+            except Exception as e:
+                self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成")
+                self._log_error(f"[spawn_discussion] 读取报告失败: {e}")
 
         except Exception as e:
             tb = traceback.format_exc()
@@ -752,6 +798,8 @@ class MMDEngine:
             self._feishu_send_message(f"⚠️ 讨论异常中断：{e}")
             self.update_discussion_status(discussion_id, 'active')
             report_path = None
+        finally:
+            self._release_spawn_lock()
 
         result = {
             'status': 'completed',
@@ -773,6 +821,92 @@ class MMDEngine:
 
         return result
 
+    def _acquire_spawn_lock(self, discussion_id: str) -> bool:
+        """获取 spawn 锁。如旧进程存活则自动杀掉，新讨论覆盖旧讨论。
+        返回 True 表示成功获得锁。"""
+        lock_path = os.path.join(self.discussions_path, '.spawn.lock')
+
+        if os.path.exists(lock_path):
+            try:
+                with open(lock_path, 'r') as f:
+                    lock = json.load(f)
+                pid = lock.get('pid', 0)
+                try:
+                    os.kill(pid, 0)  # 信号0：只检查进程是否存在
+                    # 旧进程还活着 → 杀掉，新讨论覆盖旧讨论
+                    old_did = lock.get('discussion_id', '')
+                    self._log_error(f"[spawn_lock] 杀掉旧进程 PID={pid}（讨论ID={old_did}），新讨论={discussion_id}")
+                    os.kill(pid, signal.SIGTERM)
+                    # 等1秒让进程退出，finally 中的清理跑完
+                    time.sleep(1)
+                    try:
+                        os.kill(pid, 0)  # 还活着？
+                        os.kill(pid, signal.SIGKILL)  # 强制杀掉
+                    except ProcessLookupError:
+                        pass  # 已经死了
+                except ProcessLookupError:
+                    pass  # PID 已死，清除旧锁继续
+                except PermissionError:
+                    # 无权操作旧进程，可能早已不是同一个进程了，忽略
+                    pass
+            except (json.JSONDecodeError, IOError):
+                pass  # 锁文件损坏，覆盖
+
+        try:
+            with open(lock_path, 'w') as f:
+                json.dump({
+                    'pid': os.getpid(),
+                    'discussion_id': discussion_id,
+                    'timestamp': datetime.now().isoformat(),
+                }, f)
+            return True
+        except IOError as e:
+            self._log_error(f"[acquire_spawn_lock] 写入锁失败: {e}")
+            return True
+
+    def _release_spawn_lock(self):
+        """释放 spawn 锁（只删自己持有的）"""
+        lock_path = os.path.join(self.discussions_path, '.spawn.lock')
+        try:
+            if os.path.exists(lock_path):
+                with open(lock_path, 'r') as f:
+                    lock = json.load(f)
+                if lock.get('pid') == os.getpid():
+                    os.remove(lock_path)
+        except (json.JSONDecodeError, IOError):
+            pass
+
+    def _summarize_inputs(self, inputs: dict) -> str:
+        """将同轮已有发言批量提炼为核心观点（合并为一次 LLM 调用）"""
+        parts = []
+        for name, content in inputs.items():
+            display = content[:800] if len(content) > 800 else content
+            parts.append(f"【{name}】\n{display}")
+        combined = "\n---\n".join(parts)
+
+        # 总内容很短则直接返回
+        if len(combined) <= 200:
+            return "\n".join(f"- {n}：{c[:100]}" for n, c in inputs.items())
+
+        prompt = f"""请将以下各位参与者的发言提炼为核心观点，每人 2-3 条，每条不超过 50 字。
+
+{combined}
+
+格式（每人一行）：
+- [姓名]：观点
+- [姓名]：观点"""
+
+        moderator_id = self.config.get('moderator_agent', '')
+        if moderator_id:
+            result = self._call_agent(moderator_id, prompt)
+            if result and not result.startswith('['):
+                return result
+        else:
+            self._log_error("[summarize_inputs] moderator_agent 未配置")
+
+        # fallback
+        return "\n".join(f"- {n}：{c[:100]}" for n, c in inputs.items())
+
     def _build_spawn_prompt(self, topic: str, round_num: int, max_rounds: int,
                              name: str, prev_context: str,
                              previous_inputs: dict) -> str:
@@ -786,8 +920,7 @@ class MMDEngine:
 
         if previous_inputs:
             prompt += "## 本轮其他参与者已发表的观点\n"
-            for n, content in previous_inputs.items():
-                prompt += f"- {n}：{content[:300]}\n"
+            prompt += self._summarize_inputs(previous_inputs) + "\n"
             prompt += "\n"
 
         prompt += "## 要求\n"
