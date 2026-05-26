@@ -778,27 +778,22 @@ class MMDEngine:
         return prompt
 
     def _get_openclaw_cmd(self) -> str:
-        """获取 openclaw 命令路径（支持自定义路径和自动查找）"""
+        """获取 openclaw 命令路径（优先环境变量 → 配置 → PATH）"""
         import shutil
-        # 1. 检查配置中的自定义路径
+        # 1. 环境变量最优先
+        env_path = os.environ.get('OPENCLAW_PATH', '')
+        if env_path:
+            return env_path
+        # 2. 配置中的自定义路径
         custom_path = self.config.get('openclaw_path', '')
         if custom_path:
             return custom_path
-        # 2. 自动查找 PATH
+        # 3. 在 PATH 中查找
         found = shutil.which('openclaw')
         if found:
             return found
-        # 3. 常见安装路径兜底
-        common_paths = [
-            '/usr/local/bin/openclaw',
-            '/opt/homebrew/bin/openclaw',
-            os.path.expanduser('~/.openclaw/bin/openclaw'),
-            os.path.expanduser('~/.npm-global/bin/openclaw'),
-        ]
-        for p in common_paths:
-            if os.path.exists(p):
-                return p
-        return 'openclaw'  # 最后尝试默认名
+        # 4. 默认名（依赖系统 PATH）
+        return 'openclaw'
 
     def _call_agent(self, agent_id: str, prompt: str, timeout: int = 180) -> str:
         """通过 OpenClaw CLI 调用参与者 agent，返回其发言"""
