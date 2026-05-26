@@ -67,7 +67,9 @@
     "需求分析": "需求分析大师",
     "项目管理": "项目经理",
     "项目经理": "项目经理",
-    "测试": "测试大师"
+    "测试": "测试大师",
+    "架构师": "架构师",
+    "后端工程师": "后端工程师"
   },
   "participants": [
     {
@@ -104,6 +106,17 @@
       "name": "老马",
       "agentId": "musk",
       "accountId": "musk"
+    },
+    {
+      "name": "架构师",
+      "agentId": "architect",
+      "accountId": "arch"
+    },
+    {
+      "name": "后端工程师",
+      "agentId": "backend-engineer",
+      "accountId": "be"
     }
-  ]
+  ],
+  "openclaw_path": "/Users/yangzhen/.npm-global/bin/openclaw"
 }

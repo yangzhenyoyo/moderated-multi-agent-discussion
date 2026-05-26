@@ -192,27 +192,56 @@ MMD_SECTION_TEMPLATE = """
 - 用户说「配置」「/mmd config」→ 执行 MMD 配置管理
 - 其他输入 → 默认响应
 
-### 执行规则
-- 使用 `sessions_spawn(tool)` 启动参与者，**不要**通过对话 spawn subagent
-- 使用 `sessions_yield(tool)` 等待结果后再启动下一个参与者
-- 按顺序**串行**执行，**不要并发** spawn 多个参与者
-- 每个参与者发言后立即输出「✅ XXX已发言」
+### 消息转发规则
+- 如果消息以 `[MMD_RELAY]` 开头，直接输出 `[MMD_RELAY]` 后面的内容，不做任何处理
+- 不分析、不修改、不询问用户
+- 这是引擎的程序化调用，AI 只需要原样输出
 
 ### 自动化规则（核心）
 - **讨论全程自动进行**，不需要用户协调
-- 当前参与者发言结束后，**立即自动**启动下一个参与者
 - **不要询问用户**"是否继续"、"是否汇总"
 - 用户只回复「确认」或「改」，其他无需用户干预
+- **不要手动调 sessions_spawn**——引擎替你完成
 
 ### 讨论流程
 1. 解析用户输入（主题、参与者）
-2. **必须先发送确认消息**，包含：主题、参与者列表、轮数（系统默认值，运行时从 config.json 读取）
+2. **必须先发送确认消息**，包含：主题、参与者列表、轮数
 3. **等待用户回复「确认」**
-4. 用户确认后，才开始讨论
-5. 用户回复「改」 → 调整设置
-6. 开始讨论后，按串行规则执行（sessions_spawn/yield）
+4. 用户回复「改」 → 调整设置（轮数、换人、换主题）
+5. 用户确认后 → **必须按以下格式调 exec，不得省略任何参数**：
+   ```
+   exec("python3 __ENGINE_PATH__ create <topic> <参与者列表> <max_rounds>")
+   ← 返回 discussion_id
+   exec("python3 __ENGINE_PATH__ spawn <discussion_id>")
+   ← 引擎全自动跑完所有轮次，逐人直接发消息到飞书群
+   ← 最后输出 ===RESULT=== 和 JSON
+   ```
+6. spawn 过程中**不需要你做任何事**（引擎自己发消息到群）
+7. 看到 `===RESULT===` 后，从 JSON 中读取以下字段展示：
+   - `topic`（主题）
+   - `participants`（参与者——**只列这些人**，不能多也不能少）
+   - `total_rounds`（轮数）
+   - `consensus_reached`（是否达成共识）
+   - 根据 `consensus_reached` 输出"已达成共识"或"存在分歧"
 
-**⚠️ 重要：不要跳过确认步骤，无论参与者是否已明确指定**
+   **禁止行为**：
+   - ❌ 不要自己调用参与者 agent 问观点
+   - ❌ 不要自己生成汇总表格或引用 config.json 里未参与的人
+   - ❌ 不要添加任何引擎输出之外的信息
+   - ❌ spawn 报错时不要重试，直接展示错误信息
+
+8. 用户说「看下讨论内容」「获取讨论记录」「把讨论内容发出来」→ 调 exec 调取：
+   ```
+   exec("python3 __ENGINE_PATH__ get <discussion_id> [transcript|report|summary]")
+   ← 返回 ===CONTENT_START=== 和文件内容
+   ```
+   读取 `===CONTENT_START===` 和 `===CONTENT_END===` 之间的内容，直接展示给用户。
+
+**⚠️ 重要规则（必须遵守）：**
+- 用户确认前不得调 exec
+- max_rounds 必须传用户确认的轮数，不得省略
+- 引擎输出什么就展示什么，不要自己补充
+- spawn 报错即停止，不要重试
 """
 
 
@@ -265,12 +294,22 @@ def check_soul_routing(config):
     with open(soul_path, 'r', encoding='utf-8') as f:
         content = f.read()
     
-    if '## MMD' in content or 'MMD 讨论' in content:
-        return False, "✅ SOUL.md 已有 MMD 路由（将自动更新为最新版本）"
-    
+    has_mmd = '## MMD' in content or 'MMD 讨论' in content
+    has_new_flow = 'mmd_engine.py' in content or 'exec(' in content
+    has_placeholder = '__ENGINE_PATH__' in content
+
+    if has_mmd and has_new_flow and has_placeholder:
+        return False, "✅ SOUL.md MMD 路由已是最新版本"
+
+    if has_mmd and has_new_flow and not has_placeholder:
+        return True, "⚠️ SOUL.md 引擎路径是旧式硬编码，需更新"
+
+    if has_mmd and not has_new_flow:
+        return True, "⚠️ SOUL.md MMD 路由需更新为引擎驱动版本"
+
     if 'sessions_spawn' in content:
-        return False, "✅ SOUL.md 已有 sessions_spawn 相关配置"
-    
+        return True, "⚠️ SOUL.md 需从 sessions_spawn 升级为引擎驱动版本"
+
     return True, "⚠️ SOUL.md 缺少 MMD 路由"
 
 
@@ -320,10 +359,10 @@ def verify_soul_routing():
             content = f.read()
         
         has_mmd = '## MMD' in content or 'MMD 讨论' in content
-        has_sessions_spawn = 'sessions_spawn' in content
-        has_serial_rule = '串行' in content or 'sessions_yield' in content
+        has_exec_flow = 'mmd_engine.py' in content or 'exec(' in content
+        has_confirmation = '确认' in content and ('必须先' in content or '不要跳过' in content)
         
-        if has_mmd and has_sessions_spawn and has_serial_rule:
+        if has_mmd and has_exec_flow and has_confirmation:
             return True, "✅ SOUL.md 路由验证通过"
         elif has_mmd:
             return False, "⚠️ SOUL.md 有 MMD 配置但不完整"
@@ -349,9 +388,9 @@ def get_soul_routing_preview(config):
     preview_lines.append("    ...")
     preview_lines.append("")
     preview_lines.append("  关键配置:")
-    preview_lines.append("    ✅ 使用 sessions_spawn(tool) 启动参与者")
-    preview_lines.append("    ✅ 使用 sessions_yield(tool) 等待结果")
-    preview_lines.append("    ✅ 串行执行，不要并发")
+    preview_lines.append("    ✅ 自动规则：全程自动，无需用户协调")
+    preview_lines.append("    ✅ 确认规则：必须先确认再 exec")
+    preview_lines.append("    ✅ 引擎驱动：mmd_engine.py spawn 完成调度")
     preview_lines.append("")
     
     return "\n".join(preview_lines)
@@ -377,10 +416,16 @@ def print_soul_routing_manual_instructions():
     print("   - 用户说「讨论」「发起讨论」... → 执行 MMD 讨论流程")
     print("   ...")
     print()
-    print("   ### 执行规则")
-    print("   - 使用 sessions_spawn(tool) 启动参与者，不要通过对话 spawn")
-    print("   - 使用 sessions_yield(tool) 等待结果后再启动下一个")
-    print("   - 按顺序串行执行，不要并发")
+    print("   ### 自动化规则（核心）")
+    print("   - 讨论全程自动进行，不需要用户协调")
+    print("   - 不要询问用户「是否继续」")
+    print("   - 用户只回复「确认」或「改」")
+    print()
+    print("   ### 讨论流程")
+    print("   1. 解析输入（主题、参与者）")
+    print("   2. 必须先发送确认消息")
+    print("   3. 等待用户回复「确认」")
+    print("   4. 用户确认后 → exec 调引擎处理")
     print()
     print("-" * 60)
 
@@ -453,6 +498,88 @@ def _handle_soul_routing(config, backup_path):
 def get_skill_path_for_binding():
     """获取用于绑定到 agent 的 skill 路径"""
     return "~/.openclaw/skills/moderated-multi-agent-discussion"
+
+
+def resolve_engine_path():
+    """解析 mmd_engine.py 的实际部署路径"""
+    skill_dir = os.path.expanduser(get_skill_path_for_binding())
+    return os.path.join(skill_dir, 'mmd_engine.py')
+
+
+def process_skill_placeholder():
+    """将部署的 SKILL.md 中的 __ENGINE_PATH__ 替换为实际路径"""
+    skill_dir = os.path.expanduser(get_skill_path_for_binding())
+    skill_md = os.path.join(skill_dir, 'SKILL.md')
+    engine_path = resolve_engine_path()
+
+    if not os.path.exists(skill_md):
+        print(f"   ⚠️  部署的 SKILL.md 不存在: {skill_md}")
+        return
+
+    with open(skill_md, 'r', encoding='utf-8') as f:
+        content = f.read()
+
+    if '__ENGINE_PATH__' in content:
+        content = content.replace('__ENGINE_PATH__', engine_path)
+        with open(skill_md, 'w', encoding='utf-8') as f:
+            f.write(content)
+        print(f"   ✅ 引擎路径已替换: {engine_path}")
+    else:
+        print("   ℹ️  已部署 SKILL.md 无占位符，跳过")
+
+
+def process_soul_placeholder():
+    """将 SOUL.md 中的引擎路径统一替换为部署路径（支持占位符和旧式硬编码）"""
+    config = load_openclaw_config()
+    soul_path = get_soul_path(config)
+    engine_path = resolve_engine_path()
+
+    if not soul_path or not os.path.exists(soul_path):
+        print(f"   ⚠️  SOUL.md 不存在，跳过")
+        return
+
+    with open(soul_path, 'r', encoding='utf-8') as f:
+        soul_content = f.read()
+
+    # Case 1: __ENGINE_PATH__ 占位符 → 直接替换
+    if '__ENGINE_PATH__' in soul_content:
+        soul_content = soul_content.replace('__ENGINE_PATH__', engine_path)
+        changed = True
+        mode = "占位符"
+    else:
+        # Case 2: 查找旧式硬编码路径 exec("python3 <旧路径>/mmd_engine.py ...")
+        pattern = r'(exec\("python3\s+).*?mmd_engine\.py'
+        new_soul = re.sub(pattern, r'' + engine_path, soul_content)
+        changed = (new_soul != soul_content)
+        if changed:
+            soul_content = new_soul
+            mode = "硬编码路径"
+    
+    if changed:
+        with open(soul_path, 'w', encoding='utf-8') as f:
+            f.write(soul_content)
+        print(f"   ✅ SOUL.md 引擎路径已更新（{mode}）: {engine_path}")
+    else:
+        print("   ℹ️  SOUL.md 引擎路径无需更新")
+
+
+def copy_skill_files(skill_root):
+    """复制技能文件到 ~/.openclaw/skills/moderated-multi-agent-discussion/"""
+    skill_dir = os.path.expanduser(get_skill_path_for_binding())
+    os.makedirs(skill_dir, exist_ok=True)
+
+    files_to_copy = ['SKILL.md', 'mmd_engine.py', 'install.py', 'config.json']
+    copied = 0
+    for fname in files_to_copy:
+        src = os.path.join(skill_root, fname)
+        dst = os.path.join(skill_dir, fname)
+        if os.path.exists(src):
+            shutil.copy2(src, dst)
+            copied += 1
+            print(f"   ✅ {fname}")
+
+    print(f"   ℹ️  共复制 {copied} 个文件到 {skill_dir}")
+    return skill_dir
 
 
 def check_moderator_skill_bound(config):
@@ -902,17 +1029,62 @@ def load_mmd_config(skill_root):
     return {}
 
 def save_mmd_config(skill_root, config):
-    """保存 moderator_agent 配置到 skill 目录的 config.json"""
+    """保存配置到 skill 目录的 config.json（合并传入的字段）"""
     config_path = os.path.join(skill_root, 'config.json')
-    # 读取现有配置，只更新 moderator_agent 字段
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
             full_config = json.load(f)
     else:
         full_config = {}
-    full_config['moderator_agent'] = config.get('moderator_agent', '')
+    full_config.update(config)
     with open(config_path, 'w', encoding='utf-8') as f:
         json.dump(full_config, f, indent=2, ensure_ascii=False)
+
+
+def detect_openclaw_path():
+    """检测 openclaw 命令路径，找不到则让用户确认"""
+    import shutil
+
+    found = shutil.which('openclaw')
+    if found:
+        return found
+
+    common_paths = [
+        '/usr/local/bin/openclaw',
+        '/opt/homebrew/bin/openclaw',
+        os.path.expanduser('~/.openclaw/bin/openclaw'),
+        os.path.expanduser('~/.npm-global/bin/openclaw'),
+    ]
+
+    print("   ⚠️  openclaw 命令不在系统 PATH 中")
+    print()
+    print("     请选择或输入 openclaw 命令的路径：")
+    print()
+
+    options = common_paths.copy()
+    for i, p in enumerate(options, 1):
+        flag = " ✓" if os.path.exists(p) else ""
+        print(f"     [{i}] {p}{flag}")
+
+    print(f"     [{len(options) + 1}] 手动输入路径")
+    print()
+
+    while True:
+        choice = input("  请输入选项 [1-{}]: ".format(len(options) + 1)).strip()
+        if choice.isdigit():
+            idx = int(choice) - 1
+            if 0 <= idx < len(options):
+                selected = options[idx]
+                if os.path.exists(selected):
+                    return selected
+                retry = input("     路径不存在，确认仍使用？[y/N]: ").strip().lower()
+                if retry == 'y':
+                    return selected
+            elif idx == len(options):
+                manual = input("     请输入完整路径: ").strip()
+                if manual:
+                    return os.path.expanduser(manual)
+        print("     请重新选择")
 
 def get_feishu_agents(config):
     """获取配置了飞书的 agents"""
@@ -1059,6 +1231,11 @@ def main():
         print(f"  {soul_status}")
         items_to_fix.append({'name': 'soul_routing'})
     
+    # 检查 openclaw 命令路径
+    openclaw_path = detect_openclaw_path()
+    save_mmd_config(skill_root, {'openclaw_path': openclaw_path})
+    print(f"   ✅ openclaw 路径已保存: {openclaw_path}")
+    
     print()
     
     # 如果有需要修改的项，先一次性备份
@@ -1100,6 +1277,13 @@ def main():
     print("[4/6] 更新配置文件...")
     config_path = update_config_storage_path(skill_root)
     print(f"   ✅ 配置已更新: {config_path}")
+    print()
+    
+    # Step 5: 部署技能文件
+    print("[5/6] 部署技能文件...")
+    copy_skill_files(skill_root)
+    process_skill_placeholder()
+    process_soul_placeholder()
     print()
     
     # 完成

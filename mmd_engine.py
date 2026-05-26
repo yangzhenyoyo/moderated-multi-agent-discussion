@@ -6,11 +6,23 @@ MMD 轮次控制执行器
 
 import json
 import os
+import traceback
 from datetime import datetime
 from typing import List, Dict, Optional
 
 class MMDEngine:
     """MMD 讨论引擎"""
+
+    ENGINE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'engine.log')
+
+    @classmethod
+    def _log_error(cls, msg: str):
+        """记录错误日志到文件，便于排查崩溃原因"""
+        try:
+            with open(cls.ENGINE_LOG, 'a', encoding='utf-8') as f:
+                f.write(f"[{datetime.now().isoformat()}] {msg}\n")
+        except Exception:
+            pass
     
     def __init__(self, skill_root: str):
         self.skill_root = skill_root
@@ -43,6 +55,13 @@ class MMDEngine:
                 return p.get('name', agent_id)
         return agent_id  # 默认返回 id
     
+    def _get_agent_id(self, name: str) -> Optional[str]:
+        """根据参与者名称（中文名或 agentId）获取 agentId"""
+        for p in self.config.get('participants', []):
+            if p.get('name') == name or p.get('agentId') == name:
+                return p.get('agentId')
+        return None
+
     def _get_defaults(self) -> dict:
         """获取默认配置"""
         defaults = self.config.get('defaults', {})
@@ -184,22 +203,22 @@ class MMDEngine:
             round_summary: 本轮摘要
         """
         disc_dir = os.path.join(self.discussions_path, discussion_id)
-        
-        # 更新状态
-        self.update_discussion_status(discussion_id, 'active', current_round=round_num)
-        
-        # 追加发言到 transcript
+
+        # 先写文件再更新状态——如果顺序反过来，写完状态后崩溃会丢失本轮内容
+        # 追加发言到 transcript（立即刷盘，防止崩溃丢失）
         transcript_path = os.path.join(disc_dir, 'transcript_full.md')
         with open(transcript_path, 'a', encoding='utf-8') as f:
             f.write(f"## 第 {round_num} 轮\n\n")
             for pid, content in participant_inputs.items():
                 f.write(f"### {pid}\n{content}\n\n")
             f.write("---\n\n")
-        
+            f.flush()
+            os.fsync(f.fileno())
+
         # 生成摘要
         summary = self._generate_summary(participant_inputs)
-        
-        # 保存摘要
+
+        # 保存摘要（立即刷盘）
         summary_path = os.path.join(disc_dir, 'transcript_summary.md')
         with open(summary_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论摘要（第 {round_num} 轮）\n\n")
@@ -208,6 +227,11 @@ class MMDEngine:
             f.write(f"## 关键观点\n")
             for pid, points in summary.get('key_points', {}).items():
                 f.write(f"- {pid}: {points}\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+        # 文件落盘后再更新状态，确保内容不会丢失
+        self.update_discussion_status(discussion_id, 'active', current_round=round_num)
         
         return summary
     
@@ -605,8 +629,454 @@ class MMDEngine:
         return len(to_remove)
 
 
+    # ==================== 程序化串行调度 ====================
+
+    def spawn_discussion(self, discussion_id: str) -> dict:
+        """
+        程序化运行完整多轮讨论（不依赖 AI 手动调 sessions_spawn）。
+
+        使用 `openclaw agent --agent <id> --message <prompt> --json`
+        通过 CLI 串行调度每个参与者，自动完成多轮循环和共识检测。
+
+        Args:
+            discussion_id: 讨论 ID
+
+        Returns:
+            dict: {
+                'status', 'topic', 'participants', 'total_rounds',
+                'max_rounds', 'consensus_reached', 'report_path',
+                'rounds': [{'round_num', 'summary', 'participants'}]
+            }
+        """
+        disc_dir = os.path.join(self.discussions_path, discussion_id)
+        meta_path = os.path.join(disc_dir, 'meta.json')
+
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+
+        topic = meta['topic']
+        participant_names = meta['participants']
+        max_rounds = meta['max_rounds']
+
+        current_round = meta.get('current_round', 0)
+        consensus_reached = False
+        round_summaries = []
+        all_inputs = []
+
+        self.update_discussion_status(discussion_id, 'active', current_round=current_round)
+        self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(participant_names)}\n轮数：{max_rounds} 轮")
+
+        try:
+            while current_round < max_rounds and not consensus_reached:
+                current_round += 1
+                self._feishu_send_message(f"══════════ 第 {current_round} 轮 ({current_round}/{max_rounds}) ══════════")
+
+                # 构建上轮上下文摘要
+                prev_context = ""
+                if round_summaries:
+                    lines = []
+                    for i, s in enumerate(round_summaries):
+                        c = s.get('consensus', '暂无')
+                        d = '、'.join(s.get('key_points', {}).values())
+                        lines.append(f"第{i+1}轮：{c} | {d[:100]}")
+                    prev_context = "\n".join(lines)
+
+                participant_inputs = {}
+                for name in participant_names:
+                    agent_id = self._get_agent_id(name)
+                    if not agent_id:
+                        self._feishu_send_message(f"⚠️ 未找到 {name} 的 agentId，跳过")
+                        continue
+
+                    prompt = self._build_spawn_prompt(
+                        topic, current_round, max_rounds, name,
+                        prev_context, participant_inputs
+                    )
+
+                    response = self._call_agent(agent_id, prompt)
+                    participant_inputs[name] = response
+
+                # 先落盘（写 transcript + 摘要），确保数据安全再发消息
+                summary = self.execute_round(discussion_id, current_round, participant_inputs)
+                round_summaries.append(summary)
+                all_inputs.append(participant_inputs)
+
+                # 落盘成功后再发送飞书消息
+                for name in participant_names:
+                    if name not in participant_inputs:
+                        continue
+                    response = participant_inputs[name]
+                    self._feishu_send_message(f"🔵 {name} 开始发言...\n\n{response.strip()}\n\n✅ {name} 发言完毕")
+                self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
+
+                # 共识检测
+                detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+                consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
+                consensus_reached = consensus_result.get('consensus_reached', False)
+
+                self.update_discussion_status(
+                    discussion_id, 'active',
+                    current_round=current_round,
+                    consensus_reached=consensus_reached
+                )
+
+                if consensus_reached:
+                    self._feishu_send_message(f"✅ 共识达成，提前结束")
+
+            # 生成最终报告（循环结束后只生成一次）
+            report_path = self.generate_final_report(discussion_id, round_summaries)
+            self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成")
+
+        except Exception as e:
+            tb = traceback.format_exc()
+            self._log_error(f"[spawn_discussion] discussion_id={discussion_id} 异常：{e}\n{tb}")
+            self._feishu_send_message(f"⚠️ 讨论异常中断：{e}")
+            self.update_discussion_status(discussion_id, 'active')
+            report_path = None
+
+        result = {
+            'status': 'completed',
+            'discussion_id': discussion_id,
+            'topic': topic,
+            'participants': participant_names,
+            'total_rounds': current_round,
+            'max_rounds': max_rounds,
+            'consensus_reached': consensus_reached,
+            'report_path': report_path,
+            'rounds': [],
+        }
+        for i, (s, inp) in enumerate(zip(round_summaries, all_inputs)):
+            result['rounds'].append({
+                'round_num': i + 1,
+                'summary': s,
+                'participants': {k: v[:100] for k, v in inp.items()},
+            })
+
+        return result
+
+    def _build_spawn_prompt(self, topic: str, round_num: int, max_rounds: int,
+                             name: str, prev_context: str,
+                             previous_inputs: dict) -> str:
+        """构建参与者发言提示词"""
+        prompt = f"## 讨论请求\n\n讨论主题：{topic}\n"
+        prompt += f"当前轮次：第 {round_num}/{max_rounds} 轮\n"
+        prompt += f"你的角色：{name}\n\n"
+
+        if prev_context:
+            prompt += f"## 讨论进展\n{prev_context}\n\n"
+
+        if previous_inputs:
+            prompt += "## 本轮其他参与者已发表的观点\n"
+            for n, content in previous_inputs.items():
+                prompt += f"- {n}：{content[:300]}\n"
+            prompt += "\n"
+
+        prompt += "## 要求\n"
+        prompt += "请针对讨论主题直接发表你的专业观点，简明扼要。\n"
+        prompt += "如同意他人观点，简短支持即可。\n"
+        prompt += "如不同意，请说明理由。"
+        return prompt
+
+    def _get_openclaw_cmd(self) -> str:
+        """获取 openclaw 命令路径（支持自定义路径和自动查找）"""
+        import shutil
+        # 1. 检查配置中的自定义路径
+        custom_path = self.config.get('openclaw_path', '')
+        if custom_path:
+            return custom_path
+        # 2. 自动查找 PATH
+        found = shutil.which('openclaw')
+        if found:
+            return found
+        # 3. 常见安装路径兜底
+        common_paths = [
+            '/usr/local/bin/openclaw',
+            '/opt/homebrew/bin/openclaw',
+            os.path.expanduser('~/.openclaw/bin/openclaw'),
+            os.path.expanduser('~/.npm-global/bin/openclaw'),
+        ]
+        for p in common_paths:
+            if os.path.exists(p):
+                return p
+        return 'openclaw'  # 最后尝试默认名
+
+    def _call_agent(self, agent_id: str, prompt: str, timeout: int = 180) -> str:
+        """通过 OpenClaw CLI 调用参与者 agent，返回其发言"""
+        import subprocess
+        import json as _json
+
+        try:
+            cmd = self._get_openclaw_cmd()
+            result = subprocess.run(
+                [cmd, "agent", "--agent", agent_id,
+                 "--message", prompt, "--json"],
+                capture_output=True, text=True, timeout=timeout
+            )
+
+            if result.returncode != 0:
+                err = result.stderr.strip() or f"exit code {result.returncode}"
+                return f"[{agent_id} 响应异常：{err}]"
+
+            data = _json.loads(result.stdout)
+            payloads = data.get('result', {}).get('payloads', [])
+            if payloads and payloads[0].get('text'):
+                return payloads[0]['text']
+
+            return f"[{agent_id} 未返回有效内容]"
+
+        except subprocess.TimeoutExpired:
+            return f"[{agent_id} 响应超时（{timeout}秒）]"
+        except _json.JSONDecodeError:
+            return f"[{agent_id} 响应解析失败]"
+        except FileNotFoundError:
+            return "[Error: openclaw 命令未找到]"
+        except Exception as e:
+            return f"[Error: {e}]"
+
+    def _feishu_send_message(self, text: str):
+        """通过飞书 API 直接发送消息到当前会话（群聊或私聊，实时发送）"""
+        try:
+            import urllib.request, json as _json
+
+            # 1. 获取凭据和接收者
+            app_id, app_secret = self._get_feishu_credentials()
+            receive_id, id_type = self._get_feishu_receiver()
+            if not all([app_id, app_secret, receive_id, id_type]):
+                print("[feishu_send_message] 缺少飞书配置或接收者，跳过", flush=True)
+                return
+
+            # 2. 获取 tenant_access_token
+            req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
+                headers={"Content-Type": "application/json"})
+            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+            token = resp.get("tenant_access_token", "")
+            if not token:
+                print("[feishu_send_message] 获取 token 失败", flush=True)
+                return
+
+            # 3. 发送消息（自动适配群聊 chat_id / 私聊 open_id）
+            msg_body = _json.dumps({
+                "receive_id": receive_id,
+                "msg_type": "text",
+                "content": _json.dumps({"text": text}, ensure_ascii=False)
+            }, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type={id_type}",
+                data=msg_body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json"
+                })
+            urllib.request.urlopen(req, timeout=15)
+        except Exception as e:
+            tb = traceback.format_exc()
+            self._log_error(f"[feishu_send_message] {e}\n{tb}")
+
+    def _get_feishu_credentials(self):
+        """从 openclaw 配置中读取飞书凭据"""
+        try:
+            import json as _json
+            config_path = os.path.join(os.path.expanduser("~/.openclaw"), "openclaw.json")
+            with open(config_path) as f:
+                oc_cfg = _json.load(f)
+            master = self.config.get('moderator_agent', 'discussion-master')
+            acct = oc_cfg.get('channels', {}).get('feishu', {}).get('accounts', {}).get(master, {})
+            return acct.get('appId', ''), acct.get('appSecret', '')
+        except Exception:
+            return '', ''
+
+    def _get_feishu_receiver(self):
+        """从 session 中获取飞书消息接收者，支持群聊和私聊
+
+        按最后活跃时间排序，选最近使用的 session 作为接收者。
+        这样无论用户在群聊还是私聊发起讨论，消息都会发到正确的地方。
+
+        Returns:
+            (receive_id, receive_id_type) 或 (None, None)
+        """
+        try:
+            import json as _json
+            sessions_path = os.path.join(
+                os.path.expanduser("~/.openclaw/agents"),
+                self.config.get('moderator_agent', 'discussion-master'),
+                "sessions", "sessions.json")
+            if not os.path.exists(sessions_path):
+                return None, None
+            with open(sessions_path) as f:
+                sessions = _json.load(f)
+
+            candidates = []
+            for key, session in sessions.items():
+                if 'subagent' in key:
+                    continue
+                dc = session.get('deliveryContext', {})
+                to_val = dc.get('to', '')
+                last_at = session.get('lastInteractionAt', 0)
+
+                if to_val.startswith('chat:'):
+                    gid = to_val.split(':', 1)[1]
+                    if gid:
+                        candidates.append((last_at, gid, 'chat_id'))
+                elif to_val.startswith('user:'):
+                    uid = to_val.split(':', 1)[1]
+                    if uid:
+                        candidates.append((last_at, uid, 'open_id'))
+
+            if not candidates:
+                return None, None
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            return candidates[0][1], candidates[0][2]
+        except Exception:
+            return None, None
+
+    def _load_meta(self, discussion_id: str) -> dict:
+        """加载讨论元数据"""
+        meta_path = os.path.join(
+            os.path.join(self.discussions_path, discussion_id), 'meta.json')
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+
+    def _save_meta(self, discussion_id: str, meta: dict):
+        """保存讨论元数据"""
+        meta_path = os.path.join(
+            os.path.join(self.discussions_path, discussion_id), 'meta.json')
+        with open(meta_path, 'w', encoding='utf-8') as f:
+            json.dump(meta, f, indent=2, ensure_ascii=False)
+
+    def step_discussion(self, discussion_id: str) -> dict:
+        """
+        步进式讨论：每次调用 spawn 一个参与者并返回结构化结果。
+
+        由 AI 循环调用。每次返回 action 字段指示 AI 下一步操作：
+
+        - response: {action, round, max_rounds, participant, response, round_start}
+          AI 输出"⏳ XXX发言中... ✅ XXX已发言"，然后继续 step
+
+        - round_complete: {action, round, max_rounds, summary, discussion_complete}
+          AI 输出本轮摘要。未完成则继续 step，完成则结束
+
+        - complete: {action, report_path}
+          AI 展示最终报告
+        """
+        meta = self._load_meta(discussion_id)
+        participants = meta['participants']
+        max_rounds = meta['max_rounds']
+
+        # 初始化步进状态
+        if '_step_round' not in meta:
+            meta['_step_round'] = meta.get('current_round', 0) + 1
+            meta['_step_idx'] = 0
+            meta['_step_responses'] = {}
+            meta['_step_summaries'] = []
+            self.update_discussion_status(
+                discussion_id, 'active',
+                current_round=meta.get('current_round', 0))
+            self._save_meta(discussion_id, meta)
+
+        # ====== 讨论已完成（共识或轮数上限） ======
+        if meta.get('consensus_reached') or meta['_step_round'] > max_rounds:
+            report_path = self.generate_final_report(
+                discussion_id, meta.get('_step_summaries', []))
+            if meta['_step_round'] <= max_rounds:
+                meta['_step_round'] = max_rounds + 1
+                self._save_meta(discussion_id, meta)
+            return {
+                'action': 'complete',
+                'report_path': report_path,
+                'hint': '讨论已结束，读取报告展示给用户',
+            }
+
+        # ====== 本轮全部发言完毕 → 收尾 ======
+        if meta['_step_idx'] >= len(participants):
+            summary = self.execute_round(
+                discussion_id, meta['_step_round'], meta['_step_responses'])
+            meta['_step_summaries'].append(summary)
+
+            detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+            consensus_result = self.check_consensus_with_mode(
+                meta['_step_responses'], detection_mode)
+            meta['consensus_reached'] = consensus_result.get('consensus_reached', False)
+
+            self.update_discussion_status(
+                discussion_id, 'active',
+                current_round=meta['_step_round'],
+                consensus_reached=meta['consensus_reached'])
+
+            if meta['consensus_reached'] or meta['_step_round'] >= max_rounds:
+                meta['_step_round'] = max_rounds + 1
+                report_path = self.generate_final_report(
+                    discussion_id, meta['_step_summaries'])
+                self._save_meta(discussion_id, meta)
+                return {
+                    'action': 'complete',
+                    'report_path': report_path,
+                    'hint': '讨论已结束，读取报告展示给用户',
+                }
+
+            meta['_step_round'] += 1
+            meta['_step_idx'] = 0
+            meta['_step_responses'] = {}
+            self._save_meta(discussion_id, meta)
+            return {
+                'action': 'round_complete',
+                'round': meta['_step_round'] - 1,
+                'max_rounds': max_rounds,
+                'summary': summary,
+                'discussion_complete': False,
+                'hint': '继续步进，不要询问用户',
+            }
+
+        # ====== 派发下一个参与者 ======
+        name = participants[meta['_step_idx']]
+        agent_id = self._get_agent_id(name)
+        if not agent_id:
+            meta['_step_idx'] += 1
+            self._save_meta(discussion_id, meta)
+            return {
+                'action': 'response',
+                'round': meta['_step_round'],
+                'max_rounds': max_rounds,
+                'participant': name,
+                'response': f'[未找到 {name} 的 agentId]',
+                'round_start': meta['_step_idx'] == 1,
+                'hint': '跳过该参与者，继续步进',
+            }
+
+        prev_context = ''
+        if meta['_step_summaries']:
+            lines = []
+            for i, s in enumerate(meta['_step_summaries']):
+                c = s.get('consensus', '暂无')
+                d = '、'.join(
+                    v[:80] for v in s.get('key_points', {}).values())
+                lines.append(f"第{i+1}轮：{c} | {d}")
+            prev_context = '\n'.join(lines)
+
+        prompt = self._build_spawn_prompt(
+            meta['topic'], meta['_step_round'], max_rounds,
+            name, prev_context, meta['_step_responses'])
+
+        response = self._call_agent(agent_id, prompt)
+
+        meta['_step_responses'][name] = response
+        meta['_step_idx'] += 1
+        meta['current_round'] = meta['_step_round']
+        self._save_meta(discussion_id, meta)
+
+        round_start = meta['_step_idx'] == 1
+        return {
+            'action': 'response',
+            'round': meta['_step_round'],
+            'max_rounds': max_rounds,
+            'participant': name,
+            'response': response,
+            'round_start': round_start,
+            'hint': '继续步进，不要询问用户',
+        }
+
     # ==================== 主驱动循环 ====================
-    
     def run_discussion(self, discussion_id: str) -> str:
         """
         运行完整讨论（多轮循环）
@@ -726,6 +1196,33 @@ class MMDEngine:
 
         return archived_report_path if archived_report_path else report_path
 
+    def get_content(self, discussion_id: str, content_type: str = 'transcript') -> str:
+        """获取讨论内容（完整记录或报告）
+
+        Args:
+            discussion_id: 讨论 ID
+            content_type: 'transcript'（完整记录）, 'report'（最终报告）, 'summary'（摘要）
+
+        Returns:
+            文件内容，文件不存在时返回错误提示
+        """
+        disc_dir = os.path.join(self.discussions_path, discussion_id)
+        files = {
+            'transcript': 'transcript_full.md',
+            'report': 'report_final.md',
+            'summary': 'transcript_summary.md',
+        }
+        filename = files.get(content_type, 'transcript_full.md')
+        filepath = os.path.join(disc_dir, filename)
+        if not os.path.exists(filepath):
+            archive_dir = os.path.join(self.discussions_path, 'mmd_archive', discussion_id)
+            if os.path.exists(archive_dir):
+                filepath = os.path.join(archive_dir, filename)
+        if not os.path.exists(filepath):
+            return f"[讨论 {discussion_id} 的 {filename} 不存在]"
+        with open(filepath, 'r', encoding='utf-8') as f:
+            return f.read()
+
 
 # ==================== 主入口（测试用） ====================
 
@@ -740,6 +1237,9 @@ def main():
         print("用法:")
         print("  python3 mmd_engine.py create <topic> <participant1,participant2,...>")
         print("  python3 mmd_engine.py round <discussion_id> <round_num> <json_inputs>")
+        print("  python3 mmd_engine.py spawn <discussion_id>")
+        print("  python3 mmd_engine.py step <discussion_id>")
+        print("  python3 mmd_engine.py get <discussion_id> [transcript|report|summary]")
         print("  python3 mmd_engine.py status <discussion_id>")
         print("  python3 mmd_engine.py cleanup")
         return
@@ -749,9 +1249,10 @@ def main():
     if cmd == 'create':
         topic = sys.argv[2] if len(sys.argv) > 2 else "测试讨论"
         participants = sys.argv[3].split(',') if len(sys.argv) > 3 else ["后端码农", "前端码农"]
-        did = engine.create_discussion(topic, participants)
-        print(f"讨论已创建: {did}")
-    
+        max_rounds = int(sys.argv[4]) if len(sys.argv) > 4 else None
+        did = engine.create_discussion(topic, participants, max_rounds)
+        print(f"讨论已创建: {did} (max_rounds={max_rounds})")
+
     elif cmd == 'round':
         did = sys.argv[2]
         round_num = int(sys.argv[3])
@@ -760,6 +1261,17 @@ def main():
         print(f"第 {round_num} 轮完成:")
         print(json.dumps(summary, indent=2, ensure_ascii=False))
     
+    elif cmd == 'get':
+        did = sys.argv[2] if len(sys.argv) > 2 else ''
+        content_type = sys.argv[3] if len(sys.argv) > 3 else 'transcript'
+        if not did:
+            print("用法: python3 mmd_engine.py get <discussion_id> [transcript|report|summary]")
+            sys.exit(1)
+        content = engine.get_content(did, content_type)
+        print(f"===CONTENT_START===")
+        print(content)
+        print(f"===CONTENT_END===")
+
     elif cmd == 'status':
         did = sys.argv[2]
         disc_dir = os.path.join(engine.discussions_path, did, 'meta.json')
@@ -769,6 +1281,23 @@ def main():
     elif cmd == 'cleanup':
         removed = engine.cleanup_old_discussions(engine._get_defaults().get('auto_archive_days', 3))
         print(f"清理完成，删除 {removed} 个讨论")
+
+    elif cmd == 'spawn':
+        did = sys.argv[2] if len(sys.argv) > 2 else None
+        if not did:
+            print("错误：请指定 discussion_id")
+            sys.exit(1)
+        result = engine.spawn_discussion(did)
+        print("\n===RESULT===")
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+    elif cmd == 'step':
+        did = sys.argv[2] if len(sys.argv) > 2 else None
+        if not did:
+            print("错误：请指定 discussion_id")
+            sys.exit(1)
+        result = engine.step_discussion(did)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

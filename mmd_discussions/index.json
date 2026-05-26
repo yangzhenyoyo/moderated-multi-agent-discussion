@@ -34,6 +34,32 @@
       ],
       "status": "initialized",
       "path": "2026-05-22_144930_多轮测试"
+    },
+    {
+      "id": "2026-05-25_202246_测试步进",
+      "created": "2026-05-25T20:22:46.817277",
+      "topic": "测试步进",
+      "participants": [
+        "后端码农",
+        "前端码农"
+      ],
+      "status": "completed",
+      "path": "2026-05-25_202246_测试步进",
+      "current_round": 2,
+      "consensus_reached": false
+    },
+    {
+      "id": "2026-05-25_202626_完整步进测试",
+      "created": "2026-05-25T20:26:26.386919",
+      "topic": "完整步进测试",
+      "participants": [
+        "后端码农",
+        "前端码农"
+      ],
+      "status": "completed",
+      "path": "2026-05-25_202626_完整步进测试",
+      "current_round": 4,
+      "consensus_reached": false
     }
   ]
 }
