@@ -68,6 +68,14 @@ class MMDEngine:
                 return p.get('agentId')
         return None
 
+    def _format_participant_display(self, name_or_id: str) -> str:
+        """格式化参与者展示名：优先飞书名/中文名 + agentId"""
+        for p in self.config.get('participants', []):
+            if p.get('name') == name_or_id or p.get('agentId') == name_or_id:
+                display = p.get('feishu_name', '') or p.get('name', '')
+                return f"{display} ({p.get('agentId')})"
+        return name_or_id
+
     def _get_defaults(self) -> dict:
         """获取默认配置"""
         defaults = self.config.get('defaults', {})
@@ -126,7 +134,7 @@ class MMDEngine:
         with open(transcript_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论记录：{topic}\n\n")
             f.write(f"创建时间：{meta['created']}\n")
-            f.write(f"参与者：{', '.join([self._get_participant_name(pid) for pid in participant_ids])}\n\n")
+            f.write(f"参与者：{', '.join([self._format_participant_display(pid) for pid in participant_ids])}\n\n")
             f.write("---\n\n")
         
         # 更新 index
@@ -536,7 +544,7 @@ class MMDEngine:
             f.write(f"# 讨论报告：{meta['topic']}\n\n")
             f.write(f"## 基本信息\n")
             f.write(f"- 讨论时间：{meta['created']}\n")
-            f.write(f"- 参与者：{', '.join([self._get_participant_name(pid) for pid in meta['participants']])}\n")
+            f.write(f"- 参与者：{', '.join([self._format_participant_display(pid) for pid in meta['participants']])}\n")
             f.write(f"- 轮数：{meta['current_round']}\n")
             f.write(f"- 共识达成：{'是' if meta.get('consensus_reached') else '否'}\n\n")
             
@@ -670,7 +678,8 @@ class MMDEngine:
         all_inputs = []
 
         self.update_discussion_status(discussion_id, 'active', current_round=current_round)
-        self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(participant_names)}\n轮数：{max_rounds} 轮")
+        display_names = [self._format_participant_display(n) for n in participant_names]
+        self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(display_names)}\n轮数：{max_rounds} 轮")
 
         try:
             while current_round < max_rounds and not consensus_reached:
@@ -744,7 +753,7 @@ class MMDEngine:
             'status': 'completed',
             'discussion_id': discussion_id,
             'topic': topic,
-            'participants': participant_names,
+            'participants': [self._format_participant_display(n) for n in participant_names],
             'total_rounds': current_round,
             'max_rounds': max_rounds,
             'consensus_reached': consensus_reached,

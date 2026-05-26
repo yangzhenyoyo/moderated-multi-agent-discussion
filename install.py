@@ -923,64 +923,133 @@ def setup_discussions_directory(skill_root):
     return discussions_path
 
 
+def _generate_participants_from_agents(moderator: str) -> list:
+    """从 openclaw.json agents 列表生成参与者（排除 moderator 自己）
+
+    自动从 bindings 字段匹配飞书 accountId，匹配不到则留空。
+    """
+    try:
+        oc_config = load_openclaw_config()
+        agents_list = oc_config.get('agents', {}).get('list', [])
+        bindings = oc_config.get('bindings', [])
+
+        # 从 bindings 构建 agentId → feishu accountId 映射
+        account_map = {}
+        for b in bindings:
+            m = b.get('match', {})
+            if m.get('channel') == 'feishu':
+                account_map[b['agentId']] = m['accountId']
+
+        participants = []
+        for agent in agents_list:
+            agent_id = agent.get('id')
+            if not agent_id or agent_id == moderator:
+                continue
+            name = agent.get('name', agent_id)
+            emoji = agent.get('identity', {}).get('emoji', '')
+            display_name = f"{emoji} {name}" if emoji else name
+            participants.append({
+                'name': display_name,
+                'agentId': agent_id,
+                'accountId': account_map.get(agent_id, ""),
+                'feishu_name': ""
+            })
+        return participants
+    except Exception:
+        return []
+
+
+def _configure_account_mapping(participants: list, feishu_accounts: dict) -> list:
+    """交互步骤：让用户为参与者手动关联飞书账号"""
+    need = [(i, p) for i, p in enumerate(participants) if not p.get('accountId')]
+    if not need:
+        return participants
+
+    available = sorted(k for k in feishu_accounts.keys()
+                       if k not in ('main', 'discussion-master'))
+    if not available:
+        print("   ⚠️  无可用飞书账号，跳过手动关联")
+        return participants
+
+    print()
+    print("-" * 60)
+    print("  🔗 手动关联飞书账号")
+    print("-" * 60)
+    print()
+    print("  无法自动匹配以下参与者的飞书账号：")
+    print()
+    for idx, (_, p) in enumerate(need):
+        print(f"  [{idx + 1}] {p['name']} ({p['agentId']})")
+    print()
+    print(f"  可用飞书账号: {', '.join(available)}")
+    print()
+    print("  输入格式：按上述顺序输入对应的飞书账号 key，逗号分隔")
+    print("  如: be,fe,ra,pm,pmgr,qa,arch")
+    print("  直接回车跳过")
+    print()
+
+    choice = input("  请输入: ").strip()
+    if not choice:
+        return participants
+
+    keys = [k.strip() for k in choice.split(',')]
+    for i, (orig_idx, p) in enumerate(need):
+        if i < len(keys) and keys[i] in feishu_accounts:
+            participants[orig_idx]['accountId'] = keys[i]
+            print(f"    ✅ {p['name']} → {keys[i]}")
+
+    return participants
+
+
 def update_config_storage_path(skill_root):
-    """更新 config.json 中的 storage.path"""
+    """更新 config.json 中的 storage.path，自动生成参与者"""
     config_path = os.path.join(skill_root, 'config.json')
-    
-    # 从 config.json 读取 moderator agent（必须存在）
+
+    # 从 config.json 读取 moderator agent（必须已选择）
     mmd_cfg = load_mmd_config(skill_root)
     moderator = mmd_cfg.get('moderator_agent')
     if not moderator:
         print("❌ 错误：未找到 moderator_agent 配置")
         print(f"   请先运行安装脚本：python3 install.py")
         return config_path
-    
+
+    # 加载现有配置（模板或已安装的）
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
     else:
-        # 从 openclaw.json 动态获取 agents 列表
-        try:
-            with open(OPENCLAW_CONFIG, 'r') as f:
-                openclaw_config = json.load(f)
-            agents_list = openclaw_config.get('agents', {}).get('list', [])
-            # 排除 moderator 自己
-            participants = []
-            for agent in agents_list:
-                agent_id = agent.get('id')
-                if agent_id and agent_id != moderator:
-                    name = agent.get('name', agent_id)
-                    emoji = agent.get('identity', {}).get('emoji', '')
-                    participants.append({
-                        'name': f"{emoji} {name}" if emoji else name,
-                        'agentId': agent_id,
-                        'accountId': agent_id  # 使用完整 agent_id
-                    })
-        except Exception:
-            participants = []
-        
-        # 创建默认配置
-        config = {
-            'defaults': {
-                'max_rounds': {'value': 5, 'description': '最大讨论轮数', 'range': [1, 10], 'type': 'integer'},
-                'round_timeout_ms': {'value': 120000, 'description': '单轮超时时间（毫秒）', 'range': [30000, 600000], 'type': 'integer'},
-                'consensus_threshold': {'value': 'all', 'description': '共识达成条件', 'options': ['all', 'majority'], 'type': 'enum'},
-                'consensus_detection': {'value': 'auto', 'description': '共识检测模式（fast/llm/auto）', 'options': ['fast', 'llm', 'auto'], 'type': 'enum'},
-                'summary_style': {'value': 'brief', 'description': '摘要风格', 'options': ['brief', 'detailed'], 'type': 'enum'},
-                'auto_archive_days': {'value': 3, 'description': '自动清理天数（0=禁用）', 'range': [0, 365], 'type': 'integer'}
-            },
-            'participants': participants
-        }
-    
-    # 更新 storage.path 为相对路径（引擎会基于 skill_root 解析）
-    config['storage'] = {
-        'path': 'mmd_discussions',
-        'format': 'structured'
-    }
-    
+        config = {}
+
+    # Step 1: 参与者为空时自动从 openclaw.json 生成
+    if not config.get('participants'):
+        participants = _generate_participants_from_agents(moderator)
+        config['participants'] = participants
+        if participants:
+            print(f"   ✅ 已自动生成 {len(participants)} 个参与者")
+        else:
+            print("   ⚠️  未能从 openclaw.json 生成参与者")
+
+    # Step 2: 检查是否有未关联飞书账号的参与者，走手动配置
+    participants = config.get('participants', [])
+    if participants and any(not p.get('accountId') for p in participants):
+        oc_cfg = load_openclaw_config()
+        feishu_accounts = oc_cfg.get('channels', {}).get('feishu', {}).get('accounts', {})
+        participants = _configure_account_mapping(participants, feishu_accounts)
+        config['participants'] = participants
+
+    # 确保必要字段存在
+    config.setdefault('moderator_agent', moderator)
+    config.setdefault('defaults', {})
+    config.setdefault('openclaw_path', '')
+    config.setdefault('storage', {})
+
+    # 更新 storage.path
+    config['storage']['path'] = 'mmd_discussions'
+    config['storage']['format'] = 'structured'
+
     with open(config_path, 'w', encoding='utf-8') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
-    
+
     return config_path
 
 
