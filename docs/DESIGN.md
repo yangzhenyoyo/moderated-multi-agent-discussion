@@ -116,7 +116,7 @@ After（主持分担了）：
 
 ### 4.2 参与者选择
 
-主持人展示可选择的参与者列表（从 config.json 读取），用户通过交互按钮勾选。
+主持人展示可选择的参与者列表（从 config.json 读取），用户通过回复字母选择。
 
 ### 4.3 轮次循环
 
@@ -257,7 +257,7 @@ moderated-multi-agent-discussion/workspace/
 ```
 @主持人 修改默认轮数
   → 主持人展示当前配置
-  → 用户选择要修改的项（交互按钮）
+  → 用户选择要修改的项（交互确认）
   → 输入新值
   → 确认保存
   → 自动备份配置文件
@@ -265,21 +265,23 @@ moderated-multi-agent-discussion/workspace/
 
 ---
 
-## 七、飞书交互配置
+## 七、飞书消息配置
 
-### 7.1 必须配置
+### 7.1 配置要求
 
 ```json
 {
   "channels": {
     "feishu": {
-      "capabilities": ["inlineButtons"]
+      "capabilities": []  // 仅文本消息推送，无需 inlineButtons
     }
   }
 }
 ```
 
 **配置位置**：`~/.openclaw/openclaw.json` 的 `channels.feishu` 下
+
+飞书仅用于讨论进度和结果的消息推送（`_feishu_send_message`），参与者选择完全通过文本交互完成，不需要 inlineButtons 能力。
 
 ### 7.2 安装检测
 
@@ -380,15 +382,18 @@ discussion-master/SOUL.md
 
 ---
 
-## 十、待实现项
+## 十、已实现项
 
-| 组件 | 说明 |
-|------|------|
-| discussion-master agent | 需要创建对应的 SOUL.md、SKILL.md |
-| 轮次控制逻辑 | 实际的 sessions_spawn 调用 |
-| 主持人摘要生成 | 每次轮次结束后调用 LLM 整合 |
-| 自动清理定时任务 | 前天以前的讨论删除 |
-| 交互式配置修改 UI | 飞书按钮实现 |
+| 组件 | 状态 | 说明 |
+|------|------|------|
+| discussion-master SOUL.md + SKILL.md | ✅ | 已创建，含完整讨论流程和路由 |
+| mmd_engine.py 轮次控制逻辑 | ✅ | spawn_discussion + step_discussion 双模式 |
+| 讨论摘要生成 | ✅ | _summarize_inputs() LLM 总结 |
+| 共识检测 (fast/llm/auto) | ✅ | 三层检测模式，可按需配置 |
+| 参与者选择（文本交互） | ✅ | 字母 + 自然语言模糊匹配 |
+| 防重复启动锁 | ✅ | PID 文件 + 自动杀旧进程 |
+| 自动清理历史讨论 | ✅ | cleanup_old_discussions() |
+| 48 个场景测试 | ✅ | tests/test_scenarios.py |
 ---
 
 ## 六、共识检测方案

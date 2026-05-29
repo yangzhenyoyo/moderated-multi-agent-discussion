@@ -198,5 +198,4 @@ Agent：✅ 已更新：需求分析大师 + 项目经理，3轮
 |------|----------|
 | SKILL.md | 重写交互流程描述 |
 | SOUL.md | 更新 discussion-master 行为指导 |
-| config.json | 新增 name_aliases 别名映射表 |
-| feishu_ui.py | 参与者选择器改为字母格式（已部分实现） |
+| config.json | 新增 aliases 别名映射表 |

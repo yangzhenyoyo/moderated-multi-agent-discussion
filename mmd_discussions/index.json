@@ -60,6 +60,19 @@
       "path": "2026-05-25_202626_完整步进测试",
       "current_round": 4,
       "consensus_reached": false
+    },
+    {
+      "id": "2026-05-26_175012_测试上下文摘要",
+      "created": "2026-05-26T17:50:12.438455",
+      "topic": "测试上下文摘要",
+      "participants": [
+        "架构师",
+        "后端码农"
+      ],
+      "status": "completed",
+      "path": "2026-05-26_175012_测试上下文摘要",
+      "current_round": 2,
+      "consensus_reached": false
     }
   ]
 }

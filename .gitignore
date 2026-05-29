@@ -23,3 +23,6 @@ test/
 # Review logs
 reviewlog/
 review/
+
+# Engine log
+engine.log

@@ -241,10 +241,15 @@ class MMDEngine:
             round_summary: 本轮摘要
         """
         disc_dir = os.path.join(self.discussions_path, discussion_id)
+        transcript_path = os.path.join(disc_dir, 'transcript_full.md')
+
+        if not os.path.exists(disc_dir):
+            raise FileNotFoundError(f'讨论目录不存在：{disc_dir}')
+        if not os.path.exists(transcript_path):
+            raise FileNotFoundError(f'讨论记录文件不存在：{transcript_path}。请先创建讨论')
 
         # 先写文件再更新状态——如果顺序反过来，写完状态后崩溃会丢失本轮内容
         # 追加发言到 transcript（立即刷盘，防止崩溃丢失）
-        transcript_path = os.path.join(disc_dir, 'transcript_full.md')
         with open(transcript_path, 'a', encoding='utf-8') as f:
             f.write(f"## 第 {round_num} 轮\n\n")
             for pid, content in participant_inputs.items():
@@ -630,12 +635,13 @@ class MMDEngine:
         if days <= 0:
             return 0
 
+        import shutil
+
         cutoff = datetime.now().timestamp() - days * 86400
 
         index_path = os.path.join(self.discussions_path, 'index.json')
         with open(index_path, 'r', encoding='utf-8') as f:
             index = json.load(f)
-
 
         to_remove = []
         for d in index['discussions']:
@@ -688,6 +694,13 @@ class MMDEngine:
         """
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         meta_path = os.path.join(disc_dir, 'meta.json')
+
+        if not os.path.exists(disc_dir):
+            self._log_error(f"[spawn_discussion] 讨论目录不存在：{discussion_id}")
+            return {'status': 'error', 'error': 'not_found', 'message': f'讨论目录不存在：{discussion_id}，请先创建讨论'}
+        if not os.path.exists(meta_path):
+            self._log_error(f"[spawn_discussion] 元数据文件不存在：{meta_path}")
+            return {'status': 'error', 'error': 'meta_missing', 'message': f'讨论元数据已损坏：{discussion_id}'}
 
         with open(meta_path, 'r', encoding='utf-8') as f:
             meta = json.load(f)
@@ -833,17 +846,21 @@ class MMDEngine:
                 pid = lock.get('pid', 0)
                 try:
                     os.kill(pid, 0)  # 信号0：只检查进程是否存在
-                    # 旧进程还活着 → 杀掉，新讨论覆盖旧讨论
-                    old_did = lock.get('discussion_id', '')
-                    self._log_error(f"[spawn_lock] 杀掉旧进程 PID={pid}（讨论ID={old_did}），新讨论={discussion_id}")
-                    os.kill(pid, signal.SIGTERM)
-                    # 等1秒让进程退出，finally 中的清理跑完
-                    time.sleep(1)
-                    try:
-                        os.kill(pid, 0)  # 还活着？
-                        os.kill(pid, signal.SIGKILL)  # 强制杀掉
-                    except ProcessLookupError:
-                        pass  # 已经死了
+                    if pid == os.getpid():
+                        # 锁文件是自己的，直接跳出、覆盖锁文件（已持有锁）
+                        self._log_error(f"[spawn_lock] 重复获取锁 PID={pid}，覆盖锁")
+                    else:
+                        # 旧进程还活着 → 杀掉，新讨论覆盖旧讨论
+                        old_did = lock.get('discussion_id', '')
+                        self._log_error(f"[spawn_lock] 杀掉旧进程 PID={pid}（讨论ID={old_did}），新讨论={discussion_id}")
+                        os.kill(pid, signal.SIGTERM)
+                        # 等1秒让进程退出，finally 中的清理跑完
+                        time.sleep(1)
+                        try:
+                            os.kill(pid, 0)  # 还活着？
+                            os.kill(pid, signal.SIGKILL)  # 强制杀掉
+                        except ProcessLookupError:
+                            pass  # 已经死了
                 except ProcessLookupError:
                     pass  # PID 已死，清除旧锁继续
                 except PermissionError:
@@ -1226,7 +1243,8 @@ class MMDEngine:
             meta['topic'], meta['_step_round'], max_rounds,
             name, prev_context, meta['_step_responses'])
 
-        response = self._call_agent(agent_id, prompt)
+        agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
+        response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
 
         meta['_step_responses'][name] = response
         meta['_step_idx'] += 1

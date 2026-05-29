@@ -94,6 +94,10 @@ mmd_discussions/
 4. Each round: Moderator summarizes → spawns participants serially → detects consensus
 5. Early exit on consensus, otherwise max rounds → USER_DECISION
 
+## Critical Rules
+
+1. **部署必须经用户同意** — 任何部署、发布到运行环境（包括 cp 到 ~/.openclaw/skills/、openclaw gateway restart 等）的操作，必须事先获得用户明确许可，不得擅自执行。
+
 ## Feishu Configuration
 
 ```json
