@@ -717,6 +717,65 @@ class TestStepDiscussion(unittest.TestCase):
         self.assertIn('未找到', result['response'])
 
 
+class TestTokenUsage(unittest.TestCase):
+    """Token 消耗统计测试"""
+
+    def setUp(self):
+        self.engine, self.tmpdir, self.disc_path, _ = _setup_engine()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir)
+
+    def test_reset_on_spawn(self):
+        """spawn_discussion 开始时 token_usage 应重置"""
+        did = self.engine.create_discussion('Token测试', ['后端码农'], max_rounds=1)
+        self.engine._token_usage = {'input': 9999, 'output': 9999, 'total': 9999}
+        # 用 mock 跳过真实 agent 调用
+        original = self.engine._call_agent
+        self.engine._call_agent = lambda a, p, t=180: f'[{a}发言]'
+        self.engine.spawn_discussion(did)
+        self.engine._call_agent = original
+        self.assertNotEqual(self.engine._token_usage['total'], 9999,
+                            'spawn_discussion 应重置 token_usage')
+
+    def test_usage_in_result_dict(self):
+        """spawn_discussion 结果应包含 token_usage 字段"""
+        did = self.engine.create_discussion('Token结果', ['后端码农'], max_rounds=1)
+        original = self.engine._call_agent
+        self.engine._call_agent = lambda a, p, t=180: f'[{a}发言]'
+        result = self.engine.spawn_discussion(did)
+        self.engine._call_agent = original
+        self.assertIn('token_usage', result)
+        self.assertIn('input', result['token_usage'])
+        self.assertIn('output', result['token_usage'])
+        self.assertIn('total', result['token_usage'])
+
+    def test_usage_in_report(self):
+        """报告文件应包含资源消耗章节"""
+        did = self.engine.create_discussion('Token报告', ['后端码农'], max_rounds=1)
+        summaries = [self.engine.execute_round(did, 1, {'后端码农': '同意'})]
+        self.engine._token_usage = {'input': 10000, 'output': 2000, 'total': 12000}
+        self.engine.generate_final_report(did, summaries)
+        report_path = os.path.join(self.disc_path, did, 'report_final.md')
+        with open(report_path) as f:
+            report = f.read()
+        self.assertIn('资源消耗', report)
+        self.assertIn('输入 Token', report)
+        self.assertIn('输出 Token', report)
+        self.assertIn('总计 Token', report)
+        self.assertIn('10,000', report)
+        self.assertIn('2,000', report)
+        self.assertIn('12,000', report)
+
+    def test_usage_no_crash_on_error(self):
+        """agent 调用失败时不中断 token 统计"""
+        self.engine.config['openclaw_path'] = '/nonexistent/openclaw'
+        self.engine._call_agent('backend-engineer', 'hello')
+        # 不应崩溃，_token_usage 保持初始值
+        self.assertEqual(self.engine._token_usage, {'input': 0, 'output': 0, 'total': 0})
+
+
 if __name__ == '__main__':
     verbosity = 2 if '-v' in sys.argv else 1
     unittest.main(verbosity=verbosity)

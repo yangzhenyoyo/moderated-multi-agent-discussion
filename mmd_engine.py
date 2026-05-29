@@ -35,7 +35,8 @@ class MMDEngine:
     def __init__(self, skill_root: str):
         self.skill_root = skill_root
         self.config = self._load_config()
-        
+        self._token_usage = {'input': 0, 'output': 0, 'total': 0}
+
         # 使用相对路径（兼容绝对路径）
         storage_path = self.config.get('storage', {}).get('path')
         if storage_path and os.path.isabs(storage_path):
@@ -623,6 +624,13 @@ class MMDEngine:
                 f.write("所有参与者已达成共识，建议采用共识方案。\n")
             else:
                 f.write("未达成完全共识，请用户根据以上信息做出最终裁决。\n")
+            f.write("\n")
+
+            tu = self._token_usage
+            f.write(f"## 资源消耗\n")
+            f.write(f"- 输入 Token：{tu['input']:,}\n")
+            f.write(f"- 输出 Token：{tu['output']:,}\n")
+            f.write(f"- 总计 Token：{tu['total']:,}\n")
         
         # 更新状态
         self.update_discussion_status(discussion_id, 'completed')
@@ -750,6 +758,7 @@ class MMDEngine:
         all_inputs = []
 
         self.update_discussion_status(discussion_id, 'active', current_round=current_round)
+        self._token_usage = {'input': 0, 'output': 0, 'total': 0}
         display_names = [self._format_participant_display(n) for n in participant_names]
         if current_round > 0:
             self._feishu_send_message(f"🔄 讨论继续（第 {current_round + 1}/{max_rounds} 轮）")
@@ -814,14 +823,16 @@ class MMDEngine:
 
             # 生成最终报告并发送到飞书（循环结束后只生成一次）
             report_path = self.generate_final_report(discussion_id, round_summaries)
+            tu = self._token_usage
+            token_line = f"\n\n📊 消耗 Token：输入 {tu['input']:,} / 输出 {tu['output']:,} / 总计 {tu['total']:,}"
             try:
                 with open(report_path, 'r', encoding='utf-8') as f:
                     report_content = f.read()
-                # 飞书消息有长度限制，截取前 2000 字符
+                # 飞书消息有长度限制，报告截取前 2000 字符
                 display = report_content[:2000]
                 if len(report_content) > 2000:
                     display += "\n\n...（完整报告已保存本地）"
-                self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成\n\n{display}")
+                self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成\n\n{display}{token_line}")
             except Exception as e:
                 self._feishu_send_message(f"══════════ 讨论结束 ══════════\n📝 报告已生成")
                 self._log_error(f"[spawn_discussion] 读取报告失败: {e}")
@@ -844,6 +855,7 @@ class MMDEngine:
             'max_rounds': max_rounds,
             'consensus_reached': consensus_reached,
             'report_path': report_path,
+            'token_usage': dict(self._token_usage),
             'rounds': [],
         }
         for i, (s, inp) in enumerate(zip(round_summaries, all_inputs)):
@@ -1005,6 +1017,11 @@ class MMDEngine:
             data = _json.loads(result.stdout)
             payloads = data.get('result', {}).get('payloads', [])
             if payloads and payloads[0].get('text'):
+                usage = data.get('result', {}).get('meta', {}).get('agentMeta', {}).get('usage', {})
+                if usage:
+                    self._token_usage['input'] += usage.get('input', 0)
+                    self._token_usage['output'] += usage.get('output', 0)
+                    self._token_usage['total'] += usage.get('total', 0)
                 return payloads[0]['text']
 
             return f"[{agent_name} ({agent_id}) 未返回有效内容]"
