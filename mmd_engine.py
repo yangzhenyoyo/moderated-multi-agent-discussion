@@ -524,12 +524,14 @@ class MMDEngine:
             if moderator_id:
                 try:
                     llm_result = self._call_agent(moderator_id, prompt)
-                    parsed = self.parse_llm_consensus_response(llm_result)
-                    return {
-                        'consensus_reached': parsed['consensus_reached'],
-                        'detection_mode': 'auto',
-                        'content': parsed.get('content', 'LLM判断'),
-                    }
+                    # _call_agent 返回以 [ 开头的是错误消息，不走解析
+                    if not llm_result.startswith('['):
+                        parsed = self.parse_llm_consensus_response(llm_result)
+                        return {
+                            'consensus_reached': parsed['consensus_reached'],
+                            'detection_mode': 'auto',
+                            'content': parsed.get('content', 'LLM判断'),
+                        }
                 except Exception as e:
                     self._log_error(f"[consensus] LLM 判断失败: {e}")
 

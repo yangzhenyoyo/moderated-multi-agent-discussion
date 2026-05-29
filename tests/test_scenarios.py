@@ -477,6 +477,62 @@ class TestConsensusDetection(unittest.TestCase):
         result = self.engine.check_consensus(inputs, 'all')
         self.assertFalse(result)
 
+    def test_agreement_keywords_true(self):
+        """各种同意词应被检测到"""
+        for text in ['我同意', '支持这个方案', '好', '可以', '没问题', '赞成', '可行', '认同', '合理', '不错']:
+            with self.subTest(text=text):
+                self.assertTrue(self.engine._has_agreement_keywords(text))
+
+    def test_agreement_keywords_false(self):
+        """无同意词应返回 False"""
+        self.assertFalse(self.engine._has_agreement_keywords('我觉得需要再考虑'))
+        self.assertFalse(self.engine._has_agreement_keywords('反对'))
+
+    def test_auto_consensus_all_agree(self):
+        """全员同意词 → 共识"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '我同意这个方案',
+            'B': '支持，这个方案可行',
+        }, 'auto')
+        self.assertTrue(result['consensus_reached'])
+        self.assertIn('全部同意', result['content'])
+
+    def test_auto_consensus_any_disagree(self):
+        """有人反对 → 非共识"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '我同意这个方案',
+            'B': '我反对',
+        }, 'auto')
+        self.assertFalse(result['consensus_reached'])
+        self.assertIn('反对', result['content'])
+
+    def test_auto_consensus_all_same_string(self):
+        """完全相同字符串 → 共识"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '同意',
+            'B': '同意',
+        }, 'auto')
+        self.assertTrue(result['consensus_reached'])
+        self.assertIn('完全一致', result['content'])
+
+    def test_auto_consensus_llm_fallback(self):
+        """无关键词 → LLM fallback → openclaw 不存在返回未共识"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '微服务适合复杂业务',
+            'B': '单体更简单易维护',
+        }, 'auto')
+        self.assertFalse(result['consensus_reached'])
+        # content 不应包含原始错误信息
+        self.assertNotIn('Error', result['content'])
+        self.assertNotIn('命令未找到', result['content'])
+
+    def test_auto_consensus_single_participant(self):
+        """单参与者 → 只判断有无反对"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '这个方案可行',
+        }, 'auto')
+        self.assertTrue(result['consensus_reached'])
+
 
 class TestCallAgent(unittest.TestCase):
     """Agent 调用测试"""
