@@ -315,7 +315,13 @@ class MMDEngine:
         negative_indicators = ['反对', '拒绝', '不适合', '不建议', '不好', '不倾向', '不行', '不可']
         text_lower = text.lower()
         return any(ind in text_lower for ind in negative_indicators)
-    
+
+    def _has_agreement_keywords(self, text: str) -> bool:
+        """检测是否包含明确同意类关键词"""
+        positive_indicators = ['同意', '支持', '好', '可以', '没问题', '赞成', '可行', '认同', '合理', '不错']
+        text_lower = text.lower()
+        return any(ind in text_lower for ind in positive_indicators)
+
     def _extract_core_topic(self, text: str) -> str:
         """提取核心主题词（基于关键词匹配）"""
         # 提取关键词列表（简化版）
@@ -484,41 +490,54 @@ class MMDEngine:
             }
         
         elif mode == 'auto':
-            # 先用 fast，结果明确直接返回，不确定再用 llm
-            fast_result = self.check_consensus(participant_inputs, 'all')
-            
-            # 如果 fast 结果明确（确定共识或不共识），直接返回
             values = list(participant_inputs.values())
-            unique_contents = set(values)
-            
-            # 完全相同 或 完全不同（无共同主题）→ 明确
-            if len(unique_contents) == 1:
+
+            # 完全相同 → 共识（极少触发，但保留兜底）
+            if len(set(values)) == 1:
                 return {
                     'consensus_reached': True,
                     'detection_mode': 'auto',
                     'content': '共识（完全一致）'
                 }
-            
-            # 检查是否有共同主题
-            topics = [self._extract_core_topic(v) for v in values]
-            common_topics = self._get_common_topics(topics)
+
+            # 快速检测：有人明确反对 → 明显不共识
             any_negative = any(self._has_disagreement_keywords(v) for v in values)
-            
-            if not common_topics or any_negative:
-                # 无共同主题 或 有反对 → 明确不是共识
+            if any_negative:
                 return {
                     'consensus_reached': False,
                     'detection_mode': 'auto',
-                    'content': '未共识（主题不同或存在反对）'
+                    'content': '未共识（存在反对意见）'
                 }
-            
-            # 有共同主题但无反对 → 不确定，需要 LLM
+
+            # 快速检测：全员明确同意 → 明显共识
+            all_agree = all(self._has_agreement_keywords(v) for v in values)
+            if all_agree:
+                return {
+                    'consensus_reached': True,
+                    'detection_mode': 'auto',
+                    'content': '共识（全部同意）'
+                }
+
+            # 无法明确判断 → 用主持人 agent 做 LLM 语义分析
             prompt = self.generate_llm_consensus_prompt(participant_inputs)
+            moderator_id = self.config.get('moderator_agent', '')
+            if moderator_id:
+                try:
+                    llm_result = self._call_agent(moderator_id, prompt)
+                    parsed = self.parse_llm_consensus_response(llm_result)
+                    return {
+                        'consensus_reached': parsed['consensus_reached'],
+                        'detection_mode': 'auto',
+                        'content': parsed.get('content', 'LLM判断'),
+                    }
+                except Exception as e:
+                    self._log_error(f"[consensus] LLM 判断失败: {e}")
+
+            # fallback：保守返回未共识
             return {
-                'consensus_reached': False,  # 占位，agent 会替换
+                'consensus_reached': False,
                 'detection_mode': 'auto',
-                'prompt': prompt,
-                'content': '需LLM深度判断'
+                'content': '未共识（无法确定）'
             }
         
         # 默认 fallback 到 fast
