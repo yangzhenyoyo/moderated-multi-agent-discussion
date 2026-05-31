@@ -4,6 +4,7 @@ MMD 轮次控制执行器
 负责管理讨论流程、执行轮次、控制状态机
 """
 
+import argparse
 import json
 import os
 import signal
@@ -1006,6 +1007,11 @@ class MMDEngine:
         if not ref_ids:
             return ''
 
+        # 过滤自引用（防止误将自身 ID 传入）
+        ref_ids = [rid for rid in ref_ids if rid != discussion_id]
+        if not ref_ids:
+            return ''
+
         blocks = []
         for ref_id in ref_ids:
             ref_dir = os.path.join(self.discussions_path, ref_id)
@@ -1534,17 +1540,18 @@ def main():
     cmd = sys.argv[1]
     
     if cmd == 'create':
-        topic = sys.argv[2] if len(sys.argv) > 2 else "测试讨论"
-        participants = sys.argv[3].split(',') if len(sys.argv) > 3 else ["后端码农", "前端码农"]
-        max_rounds = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] != '--ref' else None
-        references = []
-        if '--ref' in sys.argv:
-            ref_idx = sys.argv.index('--ref')
-            if ref_idx + 1 < len(sys.argv):
-                references = [r.strip() for r in sys.argv[ref_idx + 1].split(',') if r.strip()]
-        did = engine.create_discussion(topic, participants, max_rounds, references=references)
+        parser = argparse.ArgumentParser()
+        parser.add_argument('topic', nargs='?', default='测试讨论')
+        parser.add_argument('participants', nargs='?', default='后端码农,前端码农')
+        parser.add_argument('max_rounds', type=int, nargs='?', default=None)
+        parser.add_argument('--ref', default='', help='历史讨论ID，多个用逗号分隔')
+        args = parser.parse_args(sys.argv[2:])
+
+        participants = args.participants.split(',')
+        references = [r.strip() for r in args.ref.split(',') if r.strip()] if args.ref else []
+        did = engine.create_discussion(args.topic, participants, args.max_rounds, references=references)
         ref_info = f" ref={references}" if references else ''
-        print(f"讨论已创建: {did} (max_rounds={max_rounds}{ref_info})")
+        print(f"讨论已创建: {did} (max_rounds={args.max_rounds}{ref_info})")
 
     elif cmd == 'round':
         did = sys.argv[2]

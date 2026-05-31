@@ -849,6 +849,27 @@ class TestHistoricalReference(unittest.TestCase):
         self.assertIn('历史主题1', topics)
         self.assertIn('历史主题2', topics)
 
+    def test_load_references_self_reference(self):
+        """自引用（自身ID）被过滤，返回空字符串"""
+        did = self.engine.create_discussion('测试主题', ['后端码农'])
+        meta = self.engine._load_meta(did)
+        meta['references'] = [did]
+        meta_path = os.path.join(self.disc_path, did, 'meta.json')
+        with open(meta_path, 'w', encoding='utf-8') as f:
+            json.dump(meta, f, ensure_ascii=False)
+        ref_text = self.engine._load_historical_references(did)
+        self.assertEqual(ref_text, '')
+
+    def test_long_report_truncated(self):
+        """超长报告被截断到 500 字以内"""
+        hist_did = self.engine.create_discussion('历史主题', ['后端码农'])
+        report_path = os.path.join(self.disc_path, hist_did, 'report_final.md')
+        with open(report_path, 'w', encoding='utf-8') as f:
+            f.write('x' * 1000)
+        ref_did = self.engine.create_discussion('新主题', ['后端码农'], references=[hist_did])
+        ref_text = self.engine._load_historical_references(ref_did)
+        self.assertLess(len(ref_text), 550)
+
 
 if __name__ == '__main__':
     verbosity = 2 if '-v' in sys.argv else 1
