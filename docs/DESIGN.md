@@ -393,8 +393,88 @@ discussion-master/SOUL.md
 | 参与者选择（文本交互） | ✅ | 字母 + 自然语言模糊匹配 |
 | 防重复启动锁 | ✅ | PID 文件 + 自动杀旧进程 |
 | 自动清理历史讨论 | ✅ | cleanup_old_discussions() |
-| 48 个场景测试 | ✅ | tests/test_scenarios.py |
+| Token 消耗统计 | ✅ | 汇总到最终报告和飞书消息 |
+| 历史参考引用 | ✅ | --ref 注入首轮 + Moderator 自动判断 |
+| 讨论历史列表 | ✅ | mmd_engine.py list 命令 |
+| 70 个场景测试 | ✅ | tests/test_scenarios.py |
 ---
+
+## 十一、新增功能
+
+### 11.1 Token 消耗统计
+
+**实现方式**：解析 `openclaw agent --json` 返回结果中的 `result.meta.agentMeta.usage` 字段。
+
+```python
+# _call_agent() 中累加
+data = json.loads(result.stdout)
+usage = data['result']['meta']['agentMeta']['usage']
+self._token_usage['input']  += usage.get('input', 0)
+self._token_usage['output'] += usage.get('output', 0)
+self._token_usage['total']  += usage.get('total', 0)
+```
+
+**展示**：
+- 最终报告末尾"资源消耗"章节（千分位格式化）
+- 飞书结束消息尾部
+
+**重置时机**：`spawn_discussion()` 开始时重置为 `{'input': 0, 'output': 0, 'total': 0}`
+
+### 11.2 历史参考引用
+
+**设计目标**：当前讨论涉及的话题与历史讨论相关时，自动注入历史结论供参考。
+
+**两种触发路径**：
+
+| 路径 | 说明 |
+|------|------|
+| Moderator 自动检测 | SKILL.md 中调 `exec("list")`，LLM 语义判断相关性，传 `--ref` |
+| 用户主动指定 | 用户说"参考上次结论"，Moderator 解析后走同一条路径 |
+
+**引擎实现**：
+
+```
+create_discussion(topic, participants, max_rounds, references=[...])
+  └── references 存入 meta.json
+
+spawn_discussion()
+  └── _load_historical_references(discussion_id)
+       ├── 遍历 meta.references[]
+       ├── 读取对应历史讨论的 report_final.md（前 500 字）
+       ├── 格式化后传入 _build_spawn_prompt(history_ref=...)
+       └── 仅首轮注入
+
+_build_spawn_prompt() 当 round_num==1 且 history_ref 非空时追加：
+  ## 历史参考（仅供参考，不构成约束）
+  - 📅 {topic}
+    > {结论摘要}
+```
+
+**CLI 新增**：
+
+```bash
+mmd_engine.py list                                    # 列出历史讨论
+mmd_engine.py create "主题" "参与者" --ref "id1,id2"  # 带引用创建
+```
+
+**安全机制**：
+- 自引用过滤（discussion_id == ref_id 时跳过）
+- 单条结论截断 500 字
+- 历史目录不存在 → log 警告，不中断
+
+### 11.3 命令行参数改进
+
+`create` 命令改用 `argparse` 结构化解析，支持参数任意顺序：
+
+```bash
+# 以下两种写法等价
+mmd_engine.py create "主题" "参与者" 3 --ref "id1"
+mmd_engine.py create --ref "id1" "主题" "参与者" 3
+```
+
+---
+
+
 
 ## 六、共识检测方案
 

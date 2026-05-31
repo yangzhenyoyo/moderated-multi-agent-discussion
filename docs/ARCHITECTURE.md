@@ -26,6 +26,8 @@
 │  │  ├── spawn_discussion (程序化多轮讨论)              │   │
 │  │  ├── step_discussion (AI 步进式单参与者)            │   │
 │  │  ├── 共识检测 (fast/llm/auto)                      │   │
+│  │  ├── Token 消耗统计                                │   │
+│  │  ├── 历史参考引用 (--ref 注入首轮)                  │   │
 │  │  └── 本地存储 (transcript + report)                │   │
 │  └─────────────────────────────────────────────────────┘   │
 │  ┌─────────────────────────────────────────────────────┐   │
@@ -65,7 +67,7 @@
 |------|------|
 | **讨论主持人 Agent** | 核心协调者，维护状态机，解析用户意图，调度子讨论引擎 |
 | **主持人机器人** | 消息路由，接收用户输入，通过飞书 API 发送讨论进度和结果 |
-| **MMD Engine (mmd_engine.py)** | 轮次控制执行器，负责讨论生命周期管理、参与者调度、共识检测、本地存储 |
+| **MMD Engine (mmd_engine.py)** | 轮次控制执行器，负责讨论生命周期管理、参与者调度、共识检测、Token 统计、历史参考引用、本地存储 |
 | **参与者 Agents** | 通过 `openclaw agent --agent <id> --message <prompt>` CLI 调用，接收指令输出观点 |
 | **config.json** | 系统默认配置、参与者注册表（含别名映射） |
 | **mmd_discussions/** | 讨论记录本地文件存储 |
@@ -126,7 +128,9 @@ mmd_engine.py
 │
 └── 工具方法
     ├── _get_openclaw_cmd()      - 获取 openclaw 命令路径
-    └── _log_error()             - 错误日志记录
+    ├── _load_historical_references() - 读取历史讨论结论并格式化
+    ├── _log_error()             - 错误日志记录
+    └── _token_usage             - Token 消耗累加器（input/output/total）
 ```
 
 ### 3.2 两种执行模式对比
@@ -252,6 +256,53 @@ mmd_discussions/.spawn.lock
 - `_call_agent()` 的 subprocess timeout 从该配置动态计算（`// 1000` 转秒）
 - 超时后返回 `[Agent (id) 响应超时（N秒）]`
 
+
+### 5.5 Token 消耗统计
+
+讨论引擎自动统计每次 spawn 的 Token 消耗，汇总到最终报告和飞书消息。
+
+```
+数据来源：openclaw --json 返回的 result.meta.agentMeta.usage
+├── input:   每次 _call_agent() 的输入 Token
+├── output:  每次 _call_agent() 的输出 Token
+├── total:   input + output
+└── 累加器:  self._token_usage（spawn_discussion 开始时重置）
+```
+
+**展示位置**：
+- 最终报告（report_final.md）末尾的"资源消耗"章节
+- 飞书结束消息尾部（`📊 消耗 Token：输入 X / 输出 Y / 总计 Z`）
+
+**容错**：agent 调用失败时不统计该次消耗，不影响后续累加。
+
+### 5.6 历史参考引用
+
+在发起讨论时可以指定一个或多个历史讨论作为参考。引擎在首轮参与者 prompt 中注入历史结论摘要，帮助参与者了解已有进展。
+
+**触发方式**：
+- Moderator 自动检测：`exec("list")` 获取历史列表，LLM 语义判断相关性，自动传 `--ref`
+- 用户主动指定：在发起讨论时提及"参考上次结论"，Moderator 按用户描述匹配
+
+**引擎注入**：
+```
+参与者 prompt（第1轮）：
+## 历史参考（仅供参考，不构成约束）
+- 📅 2026-05-20「单体 vs 微服务」
+  > 结论：倾向于采用微服务架构...
+```
+
+**CLI 调用**：
+```bash
+python3 mmd_engine.py create "主题" "参与者" --ref "2026-05-20_主题"
+python3 mmd_engine.py list
+```
+
+**安全机制**：
+- 自引用过滤（discussion_id == ref_id 时跳过）
+- 单条结论截断至 500 字
+- 历史目录不存在 / 无报告 → 静默跳过，log 警告
+
+
 ---
 
 ## 六、配置文件结构
@@ -308,7 +359,7 @@ mmd_discussions/
 ├── .spawn.lock                   # PID 锁文件（运行时存在）
 │
 ├── 2026-05-22_141259_微服务架构选型/
-│   ├── meta.json                 # 元信息（状态、轮次、参与者）
+│   ├── meta.json                 # 元信息（状态、轮次、参与者、references[]）
 │   ├── transcript_full.md        # 完整讨论记录（每轮 append）
 │   ├── transcript_summary.md     # 逐轮摘要（共识/分歧/关键观点）
 │   └── report_final.md           # 最终报告（共识点+分歧+主持人评议）
