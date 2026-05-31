@@ -776,6 +776,80 @@ class TestTokenUsage(unittest.TestCase):
         self.assertEqual(self.engine._token_usage, {'input': 0, 'output': 0, 'total': 0})
 
 
+class TestHistoricalReference(unittest.TestCase):
+    """历史参考引用功能测试"""
+
+    def setUp(self):
+        self.engine, self.tmpdir, self.disc_path, self.skill_root = _setup_engine()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir)
+
+    def test_create_with_references(self):
+        """创建讨论时带 references 参数，meta.json 应包含 references 字段"""
+        did = self.engine.create_discussion(
+            '测试主题', ['后端码农'], references=['history-1', 'history-2'])
+        meta = self.engine._load_meta(did)
+        self.assertIn('references', meta)
+        self.assertEqual(meta['references'], ['history-1', 'history-2'])
+
+    def test_create_without_references(self):
+        """创建讨论不带 references，meta.json 不应包含 references"""
+        did = self.engine.create_discussion('测试主题', ['后端码农'])
+        meta = self.engine._load_meta(did)
+        self.assertNotIn('references', meta)
+
+    def test_build_spawn_prompt_injects_history_in_round1(self):
+        """第 1 轮且 history_ref 非空时，prompt 应包含历史参考节"""
+        prompt = self.engine._build_spawn_prompt(
+            '测试', round_num=1, max_rounds=3, name='用户',
+            prev_context='', previous_inputs={},
+            history_ref='2025-01-01 历史结论：xxx',
+        )
+        self.assertIn('历史参考', prompt)
+        self.assertIn('不构成约束', prompt)
+        self.assertIn('历史结论：xxx', prompt)
+
+    def test_build_spawn_prompt_no_history_in_later_rounds(self):
+        """第 2 轮不注入历史参考，即使 history_ref 非空"""
+        prompt = self.engine._build_spawn_prompt(
+            '测试', round_num=2, max_rounds=3, name='用户',
+            prev_context='', previous_inputs={},
+            history_ref='2025-01-01 历史结论：xxx',
+        )
+        self.assertNotIn('历史参考', prompt)
+
+    def test_build_spawn_prompt_no_history_when_empty(self):
+        """history_ref 为空字符串时不注入历史参考"""
+        prompt = self.engine._build_spawn_prompt(
+            '测试', round_num=1, max_rounds=3, name='用户',
+            prev_context='', previous_inputs={},
+            history_ref='',
+        )
+        self.assertNotIn('历史参考', prompt)
+
+    def test_load_references_nonexistent_discussion(self):
+        """引用的历史讨论不存在时静默处理，返回空字符串"""
+        self.engine._token_usage = {'input': 0, 'output': 0, 'total': 0}
+        did = self.engine.create_discussion(
+            '测试主题', ['后端码农'], references=['nonexistent-history-12345'])
+        ref_text = self.engine._load_historical_references(did)
+        self.assertEqual(ref_text, '')
+
+    def test_list_discussions(self):
+        """引擎正确列出历史讨论"""
+        self.engine.create_discussion('历史主题1', ['后端码农'])
+        self.engine.create_discussion('历史主题2', ['前端码农'])
+        index_path = os.path.join(self.disc_path, 'index.json')
+        with open(index_path, 'r') as f:
+            index = json.load(f)
+        self.assertEqual(len(index['discussions']), 2)
+        topics = [d['topic'] for d in index['discussions']]
+        self.assertIn('历史主题1', topics)
+        self.assertIn('历史主题2', topics)
+
+
 if __name__ == '__main__':
     verbosity = 2 if '-v' in sys.argv else 1
     unittest.main(verbosity=verbosity)

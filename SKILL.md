@@ -26,7 +26,19 @@ user-invocable: true
 1. 解析用户输入，获取主题和参与者
 2. 如参与者已明确 → 直接确认
 3. 如参与者不明确 → 发选择器让用户选
-4. 用户确认后 → 调用 exec 运行引擎
+4. **历史参考检测**（仅当用户未指定 --ref 时）：
+   - 调 `exec("python3 <engine_path> list")` 获取历史讨论列表
+   - 用 LLM 语义判断哪些与当前主题相关
+   - 如发现相关历史讨论，读其结论：
+     `exec("python3 <engine_path> get <id> report")`
+   - 确认消息中提示参考引用（不询问，仅告知）：
+     ```
+     📋 发起讨论：微服务选型
+     参与者：后端码农 + 前端码农，3轮
+     参考：2026-05-20「单体 vs 微服务」结论已引用
+     ```
+   - 用户也可主动指定「参考上次X结论」，此时跳过自动检测
+5. 用户确认后 → 调用 exec 运行引擎（带 --ref 参数）
 
 **展示规则**：向用户展示参与者名称时，查阅 config.json 中各参与者的 `feishu_name` 字段，优先显示飞书名。
 
@@ -84,7 +96,7 @@ Agent：✅ 已更新为4轮
 **步骤**：
 
 ```
-1. exec("python3 /Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py create <topic> <参与者1,参与者2,...> [max_rounds]")
+1. exec("python3 /Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py create <topic> <参与者1,参与者2,...> [max_rounds] [--ref <history_id1,...>]")
    ← 返回 discussion_id
 
 2. exec("python3 /Users/yangzhen/.openclaw/skills/moderated-multi-agent-discussion/mmd_engine.py spawn <discussion_id>")

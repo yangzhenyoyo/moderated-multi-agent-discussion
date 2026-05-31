@@ -115,28 +115,31 @@ class MMDEngine:
     
     # ==================== 讨论状态管理 ====================
     
-    def create_discussion(self, topic: str, participant_ids: List[str], max_rounds: int = None) -> str:
+    def create_discussion(self, topic: str, participant_ids: List[str],
+                          max_rounds: int = None,
+                          references: List[str] = None) -> str:
         """
         创建新讨论
-        
+
         Args:
             topic: 讨论主题
             participant_ids: 参与者 ID 列表
             max_rounds: 最大轮数（可选，默认使用系统配置）
+            references: 历史讨论 ID 列表（可选），作为本次讨论的参考
         返回 discussion_id
         """
         timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         safe_topic = topic.replace(' ', '_')[:50]
         discussion_id = f"{timestamp}_{safe_topic}"
-        
+
         # 创建讨论目录
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         os.makedirs(disc_dir, exist_ok=True)
-        
+
         # 使用用户指定的轮数，否则使用系统默认
         if max_rounds is None:
             max_rounds = self._get_defaults()['max_rounds']
-        
+
         # 创建 meta.json
         meta = {
             'id': discussion_id,
@@ -149,6 +152,8 @@ class MMDEngine:
             'consensus_reached': False,
             'path': discussion_id
         }
+        if references:
+            meta['references'] = references
         
         meta_path = os.path.join(disc_dir, 'meta.json')
         with open(meta_path, 'w', encoding='utf-8') as f:
@@ -766,6 +771,9 @@ class MMDEngine:
             self._feishu_send_message(f"🔄 讨论开始：{topic}\n参与者：{', '.join(display_names)}\n轮数：{max_rounds} 轮")
 
         try:
+            # 加载历史参考（只加载一次）
+            history_ref = self._load_historical_references(discussion_id) if meta.get('references') else ''
+
             while current_round < max_rounds and not consensus_reached:
                 current_round += 1
                 self._feishu_send_message(f"══════════ 第 {current_round} 轮 ({current_round}/{max_rounds}) ══════════")
@@ -792,7 +800,8 @@ class MMDEngine:
 
                     prompt = self._build_spawn_prompt(
                         topic, current_round, max_rounds, name,
-                        prev_context, participant_inputs
+                        prev_context, participant_inputs,
+                        history_ref=history_ref,
                     )
                     agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
                     response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
@@ -959,11 +968,15 @@ class MMDEngine:
 
     def _build_spawn_prompt(self, topic: str, round_num: int, max_rounds: int,
                              name: str, prev_context: str,
-                             previous_inputs: dict) -> str:
+                             previous_inputs: dict,
+                             history_ref: str = '') -> str:
         """构建参与者发言提示词"""
         prompt = f"## 讨论请求\n\n讨论主题：{topic}\n"
         prompt += f"当前轮次：第 {round_num}/{max_rounds} 轮\n"
         prompt += f"你的角色：{name}\n\n"
+
+        if history_ref and round_num == 1:
+            prompt += f"## 历史参考（仅供参考，不构成约束）\n{history_ref}\n\n"
 
         if prev_context:
             prompt += f"## 讨论进展\n{prev_context}\n\n"
@@ -978,6 +991,55 @@ class MMDEngine:
         prompt += "如同意他人观点，简短支持即可。\n"
         prompt += "如不同意，请说明理由。"
         return prompt
+
+    def _load_historical_references(self, discussion_id: str) -> str:
+        """加载当前讨论引用的历史讨论结论
+
+        Args:
+            discussion_id: 当前讨论 ID
+
+        Returns:
+            str: 格式化后的历史参考文本，无引用时返回空字符串
+        """
+        meta = self._load_meta(discussion_id)
+        ref_ids = meta.get('references', [])
+        if not ref_ids:
+            return ''
+
+        blocks = []
+        for ref_id in ref_ids:
+            ref_dir = os.path.join(self.discussions_path, ref_id)
+            if not os.path.isdir(ref_dir):
+                self._log_error(f"[references] 历史讨论目录不存在：{ref_id}")
+                continue
+
+            # 优先读 report_final.md，其次读 transcript_summary.md
+            ref_text = ''
+            for fname in ('report_final.md', 'transcript_summary.md'):
+                fpath = os.path.join(ref_dir, fname)
+                if os.path.isfile(fpath):
+                    with open(fpath, 'r', encoding='utf-8') as f:
+                        ref_text = f.read().strip()
+                    break
+
+            if not ref_text:
+                self._log_error(f"[references] 历史讨论无报告可读：{ref_id}")
+                continue
+
+            # 取报告摘要部分（前 500 字）
+            ref_text = ref_text[:500]
+
+            # 尝试读取 meta 获取主题
+            ref_meta_path = os.path.join(ref_dir, 'meta.json')
+            ref_topic = ref_id
+            if os.path.isfile(ref_meta_path):
+                with open(ref_meta_path, 'r', encoding='utf-8') as f:
+                    ref_meta = json.load(f)
+                ref_topic = ref_meta.get('topic', ref_id)
+
+            blocks.append(f"- 📅 {ref_topic}\n  > {ref_text}")
+
+        return '\n\n'.join(blocks)
 
     def _get_openclaw_cmd(self) -> str:
         """获取 openclaw 命令路径（优先环境变量 → 配置 → PATH）"""
@@ -1465,6 +1527,7 @@ def main():
         print("  python3 mmd_engine.py step <discussion_id>")
         print("  python3 mmd_engine.py get <discussion_id> [transcript|report|summary]")
         print("  python3 mmd_engine.py status <discussion_id>")
+        print("  python3 mmd_engine.py list")
         print("  python3 mmd_engine.py cleanup")
         return
     
@@ -1473,9 +1536,15 @@ def main():
     if cmd == 'create':
         topic = sys.argv[2] if len(sys.argv) > 2 else "测试讨论"
         participants = sys.argv[3].split(',') if len(sys.argv) > 3 else ["后端码农", "前端码农"]
-        max_rounds = int(sys.argv[4]) if len(sys.argv) > 4 else None
-        did = engine.create_discussion(topic, participants, max_rounds)
-        print(f"讨论已创建: {did} (max_rounds={max_rounds})")
+        max_rounds = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] != '--ref' else None
+        references = []
+        if '--ref' in sys.argv:
+            ref_idx = sys.argv.index('--ref')
+            if ref_idx + 1 < len(sys.argv):
+                references = [r.strip() for r in sys.argv[ref_idx + 1].split(',') if r.strip()]
+        did = engine.create_discussion(topic, participants, max_rounds, references=references)
+        ref_info = f" ref={references}" if references else ''
+        print(f"讨论已创建: {did} (max_rounds={max_rounds}{ref_info})")
 
     elif cmd == 'round':
         did = sys.argv[2]
@@ -1502,6 +1571,24 @@ def main():
         with open(disc_dir, 'r') as f:
             print(json.dumps(json.load(f), indent=2, ensure_ascii=False))
     
+    elif cmd == 'list':
+        index_path = os.path.join(engine.discussions_path, 'index.json')
+        if not os.path.exists(index_path):
+            print("[]")
+            return
+        with open(index_path, 'r', encoding='utf-8') as f:
+            index = json.load(f)
+        discussions = []
+        for d in index.get('discussions', []):
+            discussions.append({
+                'id': d.get('id', ''),
+                'topic': d.get('topic', ''),
+                'created': d.get('created', ''),
+                'status': d.get('status', ''),
+                'participants': d.get('participants', []),
+            })
+        print(json.dumps(discussions, indent=2, ensure_ascii=False))
+
     elif cmd == 'cleanup':
         removed = engine.cleanup_old_discussions(engine._get_defaults().get('auto_archive_days', 3))
         print(f"清理完成，删除 {removed} 个讨论")
