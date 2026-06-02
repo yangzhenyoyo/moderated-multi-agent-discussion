@@ -169,7 +169,7 @@ spawn_discussion(discussion_id)
         │     └── 收集到 participant_inputs
         │
         ├── execute_round()
-        │     ├── 写 transcript_full.md (立即刷盘)
+        │     ├── 写 transcript_full.md
         │     ├── _generate_summary()
         │     └── 写 transcript_summary.md
         │
@@ -369,7 +369,7 @@ mmd_discussions/
 
 ### 存储策略
 
-- **写入即刷盘**：transcript 使用 `flush()` + `fsync()` 防止崩溃丢失
+- **先写文件后更新状态**：transcript 写入后才更新 meta.json 状态，确保不丢失本轮内容
 - **先写文件后更新状态**：数据落盘后才写入 meta.json 的状态变更
 - **自动清理**：超过 `auto_archive_days` 天的已完成讨论自动删除
 - **归档例外**：正在进行的讨论、标记为重要的讨论跳过清理

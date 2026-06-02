@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import time
+import threading
 import traceback
 from datetime import datetime
 from typing import List, Dict, Optional
@@ -32,11 +33,28 @@ class MMDEngine:
                 f.write(f"[{datetime.now().isoformat()}] {msg}\n")
         except Exception:
             pass
-    
+
+    def _validate_discussion_id(self, discussion_id: str) -> bool:
+        """验证讨论 ID 安全性，防止路径遍历攻击"""
+        if not discussion_id or not isinstance(discussion_id, str):
+            self._log_error(f"[security] 讨论ID不合法: {discussion_id}")
+            return False
+        if len(discussion_id) > 100:
+            self._log_error(f"[security] 讨论ID过长: {len(discussion_id)} 字符")
+            return False
+        for c in ['..', '/', '\\', '\0']:
+            if c in discussion_id:
+                self._log_error(f"[security] 讨论ID包含危险字符: {discussion_id}")
+                return False
+        return True
+
     def __init__(self, skill_root: str):
         self.skill_root = skill_root
         self.config = self._load_config()
         self._token_usage = {'input': 0, 'output': 0, 'total': 0}
+        self._feishu_token = ''
+        self._feishu_token_expires = 0
+        self._feishu_token_lock = threading.Lock()
 
         # 使用相对路径（兼容绝对路径）
         storage_path = self.config.get('storage', {}).get('path')
@@ -247,6 +265,8 @@ class MMDEngine:
         Returns:
             round_summary: 本轮摘要
         """
+        if not self._validate_discussion_id(discussion_id):
+            raise ValueError(f'讨论ID不合法：{discussion_id}')
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         transcript_path = os.path.join(disc_dir, 'transcript_full.md')
 
@@ -256,19 +276,17 @@ class MMDEngine:
             raise FileNotFoundError(f'讨论记录文件不存在：{transcript_path}。请先创建讨论')
 
         # 先写文件再更新状态——如果顺序反过来，写完状态后崩溃会丢失本轮内容
-        # 追加发言到 transcript（立即刷盘，防止崩溃丢失）
+        # 追加发言到 transcript
         with open(transcript_path, 'a', encoding='utf-8') as f:
             f.write(f"## 第 {round_num} 轮\n\n")
             for pid, content in participant_inputs.items():
                 f.write(f"### {self._format_participant_display(pid)}\n{content}\n\n")
             f.write("---\n\n")
-            f.flush()
-            os.fsync(f.fileno())
 
         # 生成摘要
         summary = self._generate_summary(participant_inputs)
 
-        # 保存摘要（立即刷盘）
+        # 保存摘要
         summary_path = os.path.join(disc_dir, 'transcript_summary.md')
         with open(summary_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论摘要（第 {round_num} 轮）\n\n")
@@ -277,10 +295,8 @@ class MMDEngine:
             f.write(f"## 关键观点\n")
             for pid, points in summary.get('key_points', {}).items():
                 f.write(f"- {pid}: {points}\n")
-            f.flush()
-            os.fsync(f.fileno())
 
-        # 文件落盘后再更新状态，确保内容不会丢失
+        # 文件写入后再更新状态，确保内容不会丢失
         self.update_discussion_status(discussion_id, 'active', current_round=round_num)
         
         return summary
@@ -710,6 +726,75 @@ class MMDEngine:
 
     # ==================== 程序化串行调度 ====================
 
+    def _execute_spawn_loop(self, discussion_id: str, topic: str,
+                            participant_names: list, max_rounds: int,
+                            current_round: int, history_ref: str) -> tuple:
+        """执行多轮讨论主循环
+
+        Returns:
+            (current_round, consensus_reached, round_summaries, all_inputs)
+        """
+        consensus_reached = False
+        round_summaries = []
+        all_inputs = []
+
+        while current_round < max_rounds and not consensus_reached:
+            current_round += 1
+            self._feishu_send_message(f"══════════ 第 {current_round} 轮 ({current_round}/{max_rounds}) ══════════")
+
+            # 构建上轮上下文摘要
+            prev_context = ""
+            if round_summaries:
+                lines = []
+                for i, s in enumerate(round_summaries):
+                    c = s.get('consensus', '暂无')
+                    d = '、'.join(s.get('key_points', {}).values())
+                    lines.append(f"第{i+1}轮：{c} | {d[:100]}")
+                prev_context = "\n".join(lines)
+
+            participant_inputs = {}
+            for name in participant_names:
+                agent_id = self._get_agent_id(name)
+                if not agent_id:
+                    self._feishu_send_message(f"⚠️ 未找到 {self._format_participant_display(name)} 的 agent 配置，跳过")
+                    continue
+
+                display = self._format_participant_display(name)
+                self._feishu_send_message(f"🔵 {display} 开始发言...")
+
+                prompt = self._build_spawn_prompt(
+                    topic, current_round, max_rounds, name,
+                    prev_context, participant_inputs,
+                    history_ref=history_ref,
+                )
+                agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
+                response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
+                participant_inputs[name] = response
+
+                self._feishu_send_message(f"{response.strip()}\n\n✅ {display} 发言完毕")
+
+            # 落盘保存本轮讨论记录
+            summary = self.execute_round(discussion_id, current_round, participant_inputs)
+            round_summaries.append(summary)
+            all_inputs.append(participant_inputs)
+            self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
+
+            # 共识检测
+            detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+            consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
+            consensus_reached = consensus_result.get('consensus_reached', False)
+
+            self.update_discussion_status(
+                discussion_id, 'active',
+                current_round=current_round,
+                consensus_reached=consensus_reached
+            )
+
+            if consensus_reached:
+                self._feishu_send_message(f"✅ 共识达成，提前结束")
+
+        return current_round, consensus_reached, round_summaries, all_inputs
+
     def spawn_discussion(self, discussion_id: str) -> dict:
         """
         程序化运行完整多轮讨论（不依赖 AI 手动调 sessions_spawn）。
@@ -727,6 +812,9 @@ class MMDEngine:
                 'rounds': [{'round_num', 'summary', 'participants'}]
             }
         """
+        if not self._validate_discussion_id(discussion_id):
+            return {'status': 'error', 'error': 'invalid_id',
+                    'message': f'讨论ID不合法：{discussion_id}'}
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         meta_path = os.path.join(disc_dir, 'meta.json')
 
@@ -775,61 +863,10 @@ class MMDEngine:
             # 加载历史参考（只加载一次）
             history_ref = self._load_historical_references(discussion_id) if meta.get('references') else ''
 
-            while current_round < max_rounds and not consensus_reached:
-                current_round += 1
-                self._feishu_send_message(f"══════════ 第 {current_round} 轮 ({current_round}/{max_rounds}) ══════════")
-
-                # 构建上轮上下文摘要
-                prev_context = ""
-                if round_summaries:
-                    lines = []
-                    for i, s in enumerate(round_summaries):
-                        c = s.get('consensus', '暂无')
-                        d = '、'.join(s.get('key_points', {}).values())
-                        lines.append(f"第{i+1}轮：{c} | {d[:100]}")
-                    prev_context = "\n".join(lines)
-
-                participant_inputs = {}
-                for name in participant_names:
-                    agent_id = self._get_agent_id(name)
-                    if not agent_id:
-                        self._feishu_send_message(f"⚠️ 未找到 {self._format_participant_display(name)} 的 agent 配置，跳过")
-                        continue
-
-                    display = self._format_participant_display(name)
-                    self._feishu_send_message(f"🔵 {display} 开始发言...")
-
-                    prompt = self._build_spawn_prompt(
-                        topic, current_round, max_rounds, name,
-                        prev_context, participant_inputs,
-                        history_ref=history_ref,
-                    )
-                    agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
-                    response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
-                    participant_inputs[name] = response
-
-                    self._feishu_send_message(f"{response.strip()}\n\n✅ {display} 发言完毕")
-
-
-                # 落盘保存本轮讨论记录
-                summary = self.execute_round(discussion_id, current_round, participant_inputs)
-                round_summaries.append(summary)
-                all_inputs.append(participant_inputs)
-                self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
-
-                # 共识检测
-                detection_mode = self._get_defaults().get('consensus_detection', 'auto')
-                consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
-                consensus_reached = consensus_result.get('consensus_reached', False)
-
-                self.update_discussion_status(
-                    discussion_id, 'active',
-                    current_round=current_round,
-                    consensus_reached=consensus_reached
-                )
-
-                if consensus_reached:
-                    self._feishu_send_message(f"✅ 共识达成，提前结束")
+            current_round, consensus_reached, round_summaries, all_inputs = \
+                self._execute_spawn_loop(
+                    discussion_id, topic, participant_names, max_rounds,
+                    current_round, history_ref)
 
             # 生成最终报告并发送到飞书（循环结束后只生成一次）
             report_path = self.generate_final_report(discussion_id, round_summaries)
@@ -1103,6 +1140,36 @@ class MMDEngine:
         except Exception as e:
             return f"[Error: {e}]"
 
+    def _get_feishu_token(self, app_id: str, app_secret: str) -> str:
+        """统一获取飞书 tenant_access_token（带缓存+并发防护）"""
+        with self._feishu_token_lock:
+            # 缓存命中（预留30秒缓冲）
+            if self._feishu_token and time.time() < self._feishu_token_expires - 30:
+                return self._feishu_token
+
+        import urllib.request
+        import json as _json
+        try:
+            req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
+                headers={"Content-Type": "application/json"})
+            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+            token = resp.get("tenant_access_token", "")
+            expire = resp.get("expire", 7200)
+            if token:
+                with self._feishu_token_lock:
+                    self._feishu_token = token
+                    self._feishu_token_expires = time.time() + expire
+            return token
+        except Exception as e:
+            self._log_error(f"[feishu] 获取 token 失败: {e}")
+            # 失败时尝试用旧缓存（仍在有效期内）
+            with self._feishu_token_lock:
+                if self._feishu_token and time.time() < self._feishu_token_expires:
+                    return self._feishu_token
+            return ""
+
     def _feishu_send_message(self, text: str):
         """通过飞书 API 直接发送消息到当前会话（群聊或私聊，实时发送）"""
         try:
@@ -1116,12 +1183,7 @@ class MMDEngine:
                 return
 
             # 2. 获取 tenant_access_token
-            req = urllib.request.Request(
-                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
-                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
-                headers={"Content-Type": "application/json"})
-            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
-            token = resp.get("tenant_access_token", "")
+            token = self._get_feishu_token(app_id, app_secret)
             if not token:
                 print("[feishu_send_message] 获取 token 失败", flush=True)
                 return
@@ -1201,17 +1263,11 @@ class MMDEngine:
         except Exception:
             return None, None
 
-    @staticmethod
-    def _get_feishu_bot_name(app_id: str, app_secret: str) -> str:
+    def _get_feishu_bot_name(self, app_id: str, app_secret: str) -> str:
         """调用飞书 Bot API 获取机器人显示名称"""
         try:
             import urllib.request, json as _json
-            req = urllib.request.Request(
-                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
-                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
-                headers={"Content-Type": "application/json"})
-            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
-            token = resp.get("tenant_access_token", "")
+            token = self._get_feishu_token(app_id, app_secret)
             if not token:
                 return ""
             req = urllib.request.Request(
@@ -1224,15 +1280,13 @@ class MMDEngine:
 
     def _load_meta(self, discussion_id: str) -> dict:
         """加载讨论元数据"""
-        meta_path = os.path.join(
-            os.path.join(self.discussions_path, discussion_id), 'meta.json')
+        meta_path = os.path.join(self.discussions_path, discussion_id, 'meta.json')
         with open(meta_path, 'r', encoding='utf-8') as f:
             return json.load(f)
 
     def _save_meta(self, discussion_id: str, meta: dict):
         """保存讨论元数据"""
-        meta_path = os.path.join(
-            os.path.join(self.discussions_path, discussion_id), 'meta.json')
+        meta_path = os.path.join(self.discussions_path, discussion_id, 'meta.json')
         with open(meta_path, 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
 
@@ -1251,6 +1305,9 @@ class MMDEngine:
         - complete: {action, report_path}
           AI 展示最终报告
         """
+        if not self._validate_discussion_id(discussion_id):
+            return {'action': 'error', 'error': 'invalid_id',
+                    'message': f'讨论ID不合法：{discussion_id}'}
         meta = self._load_meta(discussion_id)
         participants = meta['participants']
         max_rounds = meta['max_rounds']
@@ -1498,6 +1555,8 @@ class MMDEngine:
         Returns:
             文件内容，文件不存在时返回错误提示
         """
+        if not self._validate_discussion_id(discussion_id):
+            return '错误：讨论ID不合法'
         disc_dir = os.path.join(self.discussions_path, discussion_id)
         files = {
             'transcript': 'transcript_full.md',
@@ -1574,6 +1633,9 @@ def main():
 
     elif cmd == 'status':
         did = sys.argv[2]
+        if not engine._validate_discussion_id(did):
+            print("错误：讨论ID不合法")
+            sys.exit(1)
         disc_dir = os.path.join(engine.discussions_path, did, 'meta.json')
         with open(disc_dir, 'r') as f:
             print(json.dumps(json.load(f), indent=2, ensure_ascii=False))
