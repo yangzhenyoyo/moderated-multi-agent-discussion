@@ -733,9 +733,11 @@ class TestTokenUsage(unittest.TestCase):
         self.engine._token_usage = {'input': 9999, 'output': 9999, 'total': 9999}
         # 用 mock 跳过真实 agent 调用
         original = self.engine._call_agent
-        self.engine._call_agent = lambda a, p, t=180: f'[{a}发言]'
-        self.engine.spawn_discussion(did)
-        self.engine._call_agent = original
+        self.engine._call_agent = lambda a, p, timeout=180: f'[{a}发言]'
+        try:
+            self.engine.spawn_discussion(did)
+        finally:
+            self.engine._call_agent = original
         self.assertNotEqual(self.engine._token_usage['total'], 9999,
                             'spawn_discussion 应重置 token_usage')
 
@@ -743,9 +745,11 @@ class TestTokenUsage(unittest.TestCase):
         """spawn_discussion 结果应包含 token_usage 字段"""
         did = self.engine.create_discussion('Token结果', ['后端码农'], max_rounds=1)
         original = self.engine._call_agent
-        self.engine._call_agent = lambda a, p, t=180: f'[{a}发言]'
-        result = self.engine.spawn_discussion(did)
-        self.engine._call_agent = original
+        self.engine._call_agent = lambda a, p, timeout=180: f'[{a}发言]'
+        try:
+            result = self.engine.spawn_discussion(did)
+        finally:
+            self.engine._call_agent = original
         self.assertIn('token_usage', result)
         self.assertIn('input', result['token_usage'])
         self.assertIn('output', result['token_usage'])
