@@ -20,7 +20,7 @@
       "type": "integer"
     },
     "consensus_threshold": {
-      "value": "all",
+      "value": "majority",
       "description": "共识达成条件",
       "options": [
         "all",

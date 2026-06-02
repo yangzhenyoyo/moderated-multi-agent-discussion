@@ -48,6 +48,15 @@ class MMDEngine:
                 return False
         return True
 
+    @staticmethod
+    def _format_discussion_time(iso_str: str) -> str:
+        """将 ISO 时间戳格式化为 '2026年6月2日 20:23:21'（北京时间）"""
+        try:
+            dt = datetime.fromisoformat(iso_str)
+            return dt.strftime("%Y年%-m月%-d日 %H:%M:%S")
+        except Exception:
+            return iso_str
+
     def __init__(self, skill_root: str):
         self.skill_root = skill_root
         self.config = self._load_config()
@@ -182,7 +191,7 @@ class MMDEngine:
         transcript_path = os.path.join(disc_dir, 'transcript_full.md')
         with open(transcript_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论记录：{topic}\n\n")
-            f.write(f"创建时间：{meta['created']}\n")
+            f.write(f"创建时间：{self._format_discussion_time(meta['created'])}\n")
             f.write(f"参与者：{', '.join([self._format_participant_display(pid) for pid in participant_ids])}\n\n")
             f.write("---\n\n")
         
@@ -332,7 +341,44 @@ class MMDEngine:
         }
     
     # ==================== 共识检测 ====================
-    
+
+    # 共识等级定义
+    CONSENSUS_LEVELS = {
+        'full': {
+            'threshold': 1.0,
+            'description': '各方观点一致或互补，无反对',
+            'action': '结束讨论'
+        },
+        'weak': {
+            'threshold': 0.6,
+            'description': '方向一致，细节有分歧，无需继续辩论',
+            'action': '结束讨论'
+        },
+        'partial': {
+            'threshold': 0.4,
+            'description': '部分达成一致，存在分歧',
+            'action': '建议继续或用户裁决'
+        },
+        'none': {
+            'threshold': 0.0,
+            'description': '存在根本性分歧',
+            'action': '用户裁决'
+        }
+    }
+
+    # 发言衰竭信号词
+    EXHAUSTION_SIGNALS = [
+        '最后说一句', '没新的了', '同意以上', '没更多', '没什么可说的',
+        '说完了', '总结一下', '没有补充', '同意前面', '同意楼上',
+        '同意以上观点', '不再补充',
+    ]
+
+    # 停用词（主题词检测时过滤）
+    STOP_WORDS = {'这个', '那个', '一个', '什么', '怎么', '因为', '所以', '但是',
+                  '可以', '需要', '没有', '不是', '就是', '如果', '比较', '已经',
+                  '他们', '我们', '你们', '大家', '自己', '可能', '应该', '是否',
+                  '目前', '现在', '这样', '那样', '方面', '情况', '问题', '方案'}
+
     def _has_disagreement_keywords(self, text: str) -> bool:
         """检测是否包含反对类关键词"""
         negative_indicators = ['反对', '拒绝', '不适合', '不建议', '不好', '不倾向', '不行', '不可']
@@ -365,6 +411,55 @@ class MMDEngine:
             common &= s  # 取交集
         return common
     
+
+    def _check_majority_by_topic(self, participant_inputs: dict) -> bool:
+        """基于主题词重叠率检测多数一致"""
+        all_texts = list(participant_inputs.values())
+        if len(all_texts) < 2:
+            return False
+
+        topic_words = []
+        for text in all_texts:
+            words = set(text.split())
+            words -= self.STOP_WORDS
+            meaningful = {w for w in words if len(w) >= 2 and not w.isascii()}
+            topic_words.extend(meaningful)
+
+        from collections import Counter
+        counter = Counter(topic_words)
+        total = len(all_texts)
+
+        for word, count in counter.most_common(5):
+            if count > total / 2:
+                return True
+        return False
+
+    def _check_content_exhaustion(self, current_inputs: dict,
+                                   previous_summary: dict) -> bool:
+        """检测当前轮是否出现发言衰竭"""
+        all_text = ' '.join(current_inputs.values())
+
+        for signal in self.EXHAUSTION_SIGNALS:
+            if signal in all_text:
+                return True
+
+        if previous_summary:
+            prev_content = ' '.join(
+                v for v in previous_summary.get('key_points', {}).values())
+            prev_len = len(prev_content)
+            curr_len = len(all_text)
+            if prev_len > 100 and curr_len < prev_len * 0.3:
+                return True
+
+        all_agree_only = all(
+            self._has_agreement_keywords(v) and len(v) < 50
+            for v in current_inputs.values()
+        )
+        if all_agree_only:
+            return True
+
+        return False
+
     def check_consensus(self, participant_inputs: dict, threshold: str = 'all') -> bool:
         """
         检测共识（基于关键词和语义分析）
@@ -391,13 +486,7 @@ class MMDEngine:
             return False
             
         elif threshold == 'majority':
-            # 多数一致
-            values = list(participant_inputs.values())
-            unique = set(values)
-            for v in unique:
-                if values.count(v) > len(values) / 2:
-                    return True
-            return False
+            return self._check_majority_by_topic(participant_inputs)
         return False
     
 
@@ -424,54 +513,75 @@ class MMDEngine:
         """
         inputs_text = '\n'.join([f"{self._get_participant_name(k)}: {v}" for k, v in participant_inputs.items()])
         
-        return f"""判断以下讨论参与者是否达成共识：
+        return f"""判断以下讨论参与者的观点一致程度：
 
 {inputs_text}
 
-请分析并简短回答：
+请分析：
 1. 参与者是否在讨论同一主题？
-2. 是否存在实质性的同意或反对？
-3. 是否达成共识？
+2. 各方观点方向是否一致？（如都认为某项技术重要，或都倾向某种方案）
+3. 是否存在明显反对意见？
+4. 一致程度如何？（1-10分）
 
 回复格式（只回复以下格式之一）：
-- 如果达成共识：CONSENSUS｜<共识内容简短描述>
-- 如果未达成共识：NO_CONSENSUS｜<分歧点简短描述>"""
+- FULL_CONSENSUS|评分|各方观点一致或互补，无反对：<简要描述>
+- WEAK_CONSENSUS|评分|方向一致，细节有分歧，无需继续辩论：<简要描述>
+- NO_CONSENSUS|评分|存在根本性分歧：<分歧简要描述>
+
+评分示例：
+- 完全一致（观点相同或互补，无任何人反对） → FULL_CONSENSUS|9|...
+- 趋势一致（都认可大方向，但具体路径有差异） → WEAK_CONSENSUS|7|...
+- 部分趋同（部分问题一致，但核心点仍有争议） → WEAK_CONSENSUS|5|...
+- 明显分歧（存在根本性的观点对立） → NO_CONSENSUS|2|..."""
 
     def parse_llm_consensus_response(self, llm_output: str) -> dict:
         """
         解析 LLM 返回的共识判断结果
-        
+
         Args:
             llm_output: LLM 的原始输出
-        
+
         Returns:
             dict: {
                 'consensus_reached': bool,
-                'content': str,  # 共识内容或分歧描述
-                'reasoning': str  # 原始 LLM 输出
+                'level': str,  # 'full' | 'weak' | 'none'
+                'content': str,
+                'score': int,
+                'reasoning': str
             }
         """
         llm_output = llm_output.strip()
-        
-        if llm_output.startswith('CONSENSUS｜'):
-            return {
-                'consensus_reached': True,
-                'content': llm_output.replace('CONSENSUS｜', ''),
-                'reasoning': llm_output
-            }
-        elif llm_output.startswith('NO_CONSENSUS｜'):
-            return {
-                'consensus_reached': False,
-                'content': llm_output.replace('NO_CONSENSUS｜', ''),
-                'reasoning': llm_output
-            }
-        else:
-            # 解析失败，保守返回未达成共识
-            return {
-                'consensus_reached': False,
-                'content': llm_output,
-                'reasoning': llm_output
-            }
+        content = llm_output
+        score = 5
+        level = 'none'
+
+        if llm_output.startswith('FULL_CONSENSUS'):
+            level = 'full'
+            parts = llm_output.split('|', 2)
+            if len(parts) >= 2:
+                try:
+                    score = int(parts[1].strip())
+                except ValueError:
+                    pass
+            content = parts[2] if len(parts) >= 3 else llm_output
+        elif llm_output.startswith('WEAK_CONSENSUS'):
+            level = 'weak'
+            parts = llm_output.split('|', 2)
+            if len(parts) >= 2:
+                try:
+                    score = int(parts[1].strip())
+                except ValueError:
+                    pass
+            content = parts[2] if len(parts) >= 3 else llm_output
+
+        consensus_reached = level in ('full', 'weak')
+        return {
+            'consensus_reached': consensus_reached,
+            'level': level,
+            'content': content,
+            'score': score,
+            'reasoning': llm_output
+        }
 
     def check_consensus_with_mode(self, participant_inputs: dict, 
                                    mode: str = None) -> dict:
@@ -485,87 +595,60 @@ class MMDEngine:
         Returns:
             dict: {
                 'consensus_reached': bool,
+                'level': str,  # 'full' | 'weak' | 'none'
                 'detection_mode': str,
-                'content': str,  # 共识内容或分歧描述
+                'content': str,
             }
         """
         if mode is None:
             mode = self._get_defaults().get('consensus_detection', 'auto')
-        
+
+        def _result(reached, level_label, content):
+            return {
+                'consensus_reached': reached,
+                'level': level_label,
+                'detection_mode': mode,
+                'content': content,
+            }
+
         if mode == 'fast':
-            # 只用快速检测
             result = self.check_consensus(participant_inputs, 'all')
-            return {
-                'consensus_reached': result,
-                'detection_mode': 'fast',
-                'content': '共识' if result else '未共识'
-            }
-        
+            return _result(result, 'full' if result else 'none',
+                           '共识' if result else '未共识')
+
         elif mode == 'llm':
-            # 只用 LLM 检测（需要 agent 调用后传入结果）
-            # 这里只生成 prompt，实际判断由 agent 执行
             prompt = self.generate_llm_consensus_prompt(participant_inputs)
-            return {
-                'consensus_reached': False,  # 占位，agent 会替换
-                'detection_mode': 'llm',
-                'prompt': prompt,
-                'content': '需LLM判断'
-            }
-        
+            return _result(False, 'none', '需LLM判断') | {'prompt': prompt}
+
         elif mode == 'auto':
             values = list(participant_inputs.values())
 
-            # 完全相同 → 共识（极少触发，但保留兜底）
             if len(set(values)) == 1:
-                return {
-                    'consensus_reached': True,
-                    'detection_mode': 'auto',
-                    'content': '共识（完全一致）'
-                }
+                return _result(True, 'full', '共识（完全一致）')
 
-            # 快速检测：有人明确反对 → 明显不共识
             any_negative = any(self._has_disagreement_keywords(v) for v in values)
             if any_negative:
-                return {
-                    'consensus_reached': False,
-                    'detection_mode': 'auto',
-                    'content': '未共识（存在反对意见）'
-                }
+                return _result(False, 'none', '未共识（存在反对意见）')
 
-            # 快速检测：全员明确同意 → 明显共识
             all_agree = all(self._has_agreement_keywords(v) for v in values)
             if all_agree:
-                return {
-                    'consensus_reached': True,
-                    'detection_mode': 'auto',
-                    'content': '共识（全部同意）'
-                }
+                return _result(True, 'full', '共识（全部同意）')
 
-            # 无法明确判断 → 用主持人 agent 做 LLM 语义分析
             prompt = self.generate_llm_consensus_prompt(participant_inputs)
             moderator_id = self.config.get('moderator_agent', '')
             if moderator_id:
                 try:
                     llm_result = self._call_agent(moderator_id, prompt)
-                    # _call_agent 返回以 [ 开头的是错误消息，不走解析
                     if not llm_result.startswith('['):
                         parsed = self.parse_llm_consensus_response(llm_result)
-                        return {
-                            'consensus_reached': parsed['consensus_reached'],
-                            'detection_mode': 'auto',
-                            'content': parsed.get('content', 'LLM判断'),
-                        }
+                        reached = parsed['consensus_reached']
+                        level = parsed.get('level', 'full' if reached else 'none')
+                        return _result(reached, level, parsed.get('content', 'LLM判断'))
                 except Exception as e:
                     self._log_error(f"[consensus] LLM 判断失败: {e}")
 
-            # fallback：保守返回未共识
-            return {
-                'consensus_reached': False,
-                'detection_mode': 'auto',
-                'content': '未共识（无法确定）'
-            }
-        
-        # 默认 fallback 到 fast
+            return _result(False, 'none', '未共识（无法确定）')
+
         return self.check_consensus_with_mode(participant_inputs, 'fast')
 
 
@@ -616,7 +699,7 @@ class MMDEngine:
         with open(report_path, 'w', encoding='utf-8') as f:
             f.write(f"# 讨论报告：{meta['topic']}\n\n")
             f.write(f"## 基本信息\n")
-            f.write(f"- 讨论时间：{meta['created']}\n")
+            f.write(f"- 讨论时间：{self._format_discussion_time(meta['created'])}\n")
             f.write(f"- 参与者：{', '.join([self._format_participant_display(pid) for pid in meta['participants']])}\n")
             f.write(f"- 轮数：{meta['current_round']}\n")
             f.write(f"- 共识达成：{'是' if meta.get('consensus_reached') else '否'}\n\n")
@@ -781,8 +864,22 @@ class MMDEngine:
 
             # 共识检测
             detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+            threshold = self._get_defaults().get('consensus_threshold', 'all')
             consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
             consensus_reached = consensus_result.get('consensus_reached', False)
+            level = consensus_result.get('level', 'none')
+
+            # 如果未达成明确共识，检查发言是否已衰竭
+            if not consensus_reached:
+                prev_summary = round_summaries[-1] if round_summaries else None
+                if self._check_content_exhaustion(participant_inputs, prev_summary):
+                    if threshold == 'majority':
+                        # majority 模式下衰竭视为弱共识，结束讨论
+                        consensus_reached = True
+                        level = 'weak'
+                        self._feishu_send_message(f"✅ 各方观点趋同，讨论结束")
+                    else:
+                        self._feishu_send_message(f"💡 发言已衰竭，等待共识检测结果")
 
             self.update_discussion_status(
                 discussion_id, 'active',
@@ -791,7 +888,8 @@ class MMDEngine:
             )
 
             if consensus_reached:
-                self._feishu_send_message(f"✅ 共识达成，提前结束")
+                reason = consensus_result.get('content', '提前结束') if level != 'weak' else '各方观点趋同，无实质分歧'
+                self._feishu_send_message(f"✅ 共识达成（{level}），{reason}")
 
         return current_round, consensus_reached, round_summaries, all_inputs
 
@@ -1072,15 +1170,18 @@ class MMDEngine:
             # 取报告摘要部分（前 500 字）
             ref_text = ref_text[:500]
 
-            # 尝试读取 meta 获取主题
+            # 尝试读取 meta 获取主题和共识状态
             ref_meta_path = os.path.join(ref_dir, 'meta.json')
             ref_topic = ref_id
+            consensus_tag = ''
             if os.path.isfile(ref_meta_path):
                 with open(ref_meta_path, 'r', encoding='utf-8') as f:
                     ref_meta = json.load(f)
                 ref_topic = ref_meta.get('topic', ref_id)
+                if not ref_meta.get('consensus_reached', False):
+                    consensus_tag = ' ⚠️未达成共识'
 
-            blocks.append(f"- 📅 {ref_topic}\n  > {ref_text}")
+            blocks.append(f"- 📅 {ref_topic}{consensus_tag}\n  > {ref_text}")
 
         return '\n\n'.join(blocks)
 
@@ -1263,11 +1364,17 @@ class MMDEngine:
         except Exception:
             return None, None
 
-    def _get_feishu_bot_name(self, app_id: str, app_secret: str) -> str:
-        """调用飞书 Bot API 获取机器人显示名称"""
+    @staticmethod
+    def _get_feishu_bot_name(app_id: str, app_secret: str) -> str:
+        """调用飞书 Bot API 获取机器人显示名称（无实例可调用，独立实现）"""
         try:
             import urllib.request, json as _json
-            token = self._get_feishu_token(app_id, app_secret)
+            req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=_json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
+                headers={"Content-Type": "application/json"})
+            resp = _json.loads(urllib.request.urlopen(req, timeout=15).read())
+            token = resp.get("tenant_access_token", "")
             if not token:
                 return ""
             req = urllib.request.Request(
