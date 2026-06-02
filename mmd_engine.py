@@ -413,23 +413,30 @@ class MMDEngine:
     
 
     def _check_majority_by_topic(self, participant_inputs: dict) -> bool:
-        """基于主题词重叠率检测多数一致"""
+        """基于主题词重叠率检测多数一致（支持中文连续文本）"""
         all_texts = list(participant_inputs.values())
         if len(all_texts) < 2:
             return False
 
-        topic_words = []
+        # 从每条发言提取 2-gram（2字连续片段），用于中文主题重叠检测
+        all_grams = []
         for text in all_texts:
-            words = set(text.split())
-            words -= self.STOP_WORDS
-            meaningful = {w for w in words if len(w) >= 2 and not w.isascii()}
-            topic_words.extend(meaningful)
+            # 提取长度≥2 且包含中文的连续片段
+            grams = set()
+            chars = list(text)
+            for i in range(len(chars) - 1):
+                bigram = chars[i] + chars[i + 1]
+                # 过滤停用词和纯 ASCII（英文/数字）
+                if bigram not in self.STOP_WORDS and any('一' <= c <= '鿿' for c in bigram):
+                    grams.add(bigram)
+            all_grams.extend(grams)
 
         from collections import Counter
-        counter = Counter(topic_words)
+        counter = Counter(all_grams)
         total = len(all_texts)
 
-        for word, count in counter.most_common(5):
+        # 存在半数以上参与者共同提及的 2-gram → 多数一致
+        for gram, count in counter.most_common(10):
             if count > total / 2:
                 return True
         return False
