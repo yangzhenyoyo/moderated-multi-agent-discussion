@@ -1,0 +1,143 @@
+<mxfile host="app.diagrams.net">
+    <diagram name="MMD系统架构图" id="mmd-architecture-layers">
+        <mxGraphModel dx="0" dy="0" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="680" pageHeight="520" background="none" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+
+                <!-- 图表标题 -->
+                <mxCell id="title_main" value="MMD 系统架构图" style="text;html=1;fontSize=18;fontColor=#4A4A4A;align=center;verticalAlign=middle;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="100" y="10" width="480" height="28" as="geometry"/>
+                </mxCell>
+
+                <!-- 第1层：用户层 (primary) -->
+                <mxCell id="layer1_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D8E2EA;strokeColor=#92A8BC;strokeWidth=2;" parent="1" vertex="1">
+                    <mxGeometry x="40" y="50" width="600" height="70" as="geometry"/>
+                </mxCell>
+                <mxCell id="layer1_label" value="用户层" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=left;verticalAlign=top;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="50" y="55" width="60" height="20" as="geometry"/>
+                </mxCell>
+                <mxCell id="user_feishu" value="飞书用户&#xa;(私聊/群里@)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D8E2EA;strokeColor=#92A8BC;strokeWidth=1.5;arcSize=10;fontSize=12;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="200" y="75" width="120" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="user_arrow" style="edgeStyle=orthogonalEdgeStyle;endArrow=classic;strokeColor=#B5AFA6;strokeWidth=1.2;endSize=8;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;dashed=1;" parent="1" source="user_feishu" target="layer2_bg" edge="1">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+
+                <!-- 第2层：主持人Agent层 (process) -->
+                <mxCell id="layer2_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2D8E6;strokeColor=#B5A3BC;strokeWidth=2;" parent="1" vertex="1">
+                    <mxGeometry x="40" y="130" width="600" height="140" as="geometry"/>
+                </mxCell>
+                <mxCell id="layer2_label" value="主持人层 (Discussion Master)" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=left;verticalAlign=top;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="50" y="135" width="220" height="20" as="geometry"/>
+                </mxCell>
+
+                <!-- SOUL.md -->
+                <mxCell id="soul_md" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2D8E6;strokeColor=#B5A3BC;strokeWidth=1.5;arcSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="80" y="165" width="130" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="soul_title" value="&lt;b&gt;SOUL.md&lt;/b&gt;" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="80" y="170" width="130" height="22" as="geometry"/>
+                </mxCell>
+                <mxCell id="soul_body" value="身份定义&#xa;路由规则&#xa;状态机" style="text;html=1;fontSize=10;fontColor=#7A7A7A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="80" y="195" width="130" height="50" as="geometry"/>
+                </mxCell>
+
+                <!-- SKILL.md -->
+                <mxCell id="skill_md" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2D8E6;strokeColor=#B5A3BC;strokeWidth=1.5;arcSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="230" y="165" width="130" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="skill_title" value="&lt;b&gt;SKILL.md&lt;/b&gt;" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="230" y="170" width="130" height="22" as="geometry"/>
+                </mxCell>
+                <mxCell id="skill_body" value="讨论流程&#xa;配置管理&#xa;帮助信息" style="text;html=1;fontSize=10;fontColor=#7A7A7A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="230" y="195" width="130" height="50" as="geometry"/>
+                </mxCell>
+
+                <!-- config.json -->
+                <mxCell id="config_json" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBD8E6;strokeColor=#A098B5;strokeWidth=1.5;arcSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="380" y="165" width="130" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="config_title" value="&lt;b&gt;config.json&lt;/b&gt;" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="380" y="170" width="130" height="22" as="geometry"/>
+                </mxCell>
+                <mxCell id="config_body" value="系统默认配置&#xa;参与者注册表&#xa;存储路径" style="text;html=1;fontSize=10;fontColor=#7A7A7A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="380" y="195" width="130" height="50" as="geometry"/>
+                </mxCell>
+
+                <!-- feishu_ui -->
+                <mxCell id="feishu_ui" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBD8E6;strokeColor=#A098B5;strokeWidth=1.5;arcSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="530" y="165" width="90" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="feishu_title" value="&lt;b&gt;feishu_ui&lt;/b&gt;" style="text;html=1;fontSize=11;fontColor=#4A4A4A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="530" y="170" width="90" height="22" as="geometry"/>
+                </mxCell>
+                <mxCell id="feishu_body" value="飞书卡片&#xa;参与者选择&#xa;交互组件" style="text;html=1;fontSize=9;fontColor=#7A7A7A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="530" y="195" width="90" height="50" as="geometry"/>
+                </mxCell>
+
+                <!-- 第3层：MMD Engine层 (accent) -->
+                <mxCell id="layer3_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EDE8E1;strokeColor=#C0B5A8;strokeWidth=2;" parent="1" vertex="1">
+                    <mxGeometry x="40" y="280" width="600" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="layer3_label" value="MMD Engine 层" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=left;verticalAlign=top;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="50" y="285" width="140" height="20" as="geometry"/>
+                </mxCell>
+
+                <!-- mmd_engine.py -->
+                <mxCell id="engine_main" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EDE8E1;strokeColor=#C0B5A8;strokeWidth=1.5;arcSize=10;" parent="1" vertex="1">
+                    <mxGeometry x="90" y="305" width="500" height="50" as="geometry"/>
+                </mxCell>
+                <mxCell id="engine_title" value="&lt;b&gt;mmd_engine.py&lt;/b&gt;" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="90" y="310" width="150" height="22" as="geometry"/>
+                </mxCell>
+                <mxCell id="engine_body" value="spawn_discussion | step_discussion | check_consensus | execute_round | generate_final_report" style="text;html=1;fontSize=10;fontColor=#7A7A7A;align=center;verticalAlign=middle;" parent="1" vertex="1">
+                    <mxGeometry x="250" y="310" width="330" height="35" as="geometry"/>
+                </mxCell>
+
+                <!-- 第4层：参与者Agents层 (neutral) -->
+                <mxCell id="layer4_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DDE6DB;strokeColor=#9DB599;strokeWidth=2;" parent="1" vertex="1">
+                    <mxGeometry x="40" y="370" width="600" height="60" as="geometry"/>
+                </mxCell>
+                <mxCell id="layer4_label" value="参与者层 (openclaw agent CLI)" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=left;verticalAlign=top;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="50" y="375" width="200" height="20" as="geometry"/>
+                </mxCell>
+
+                <mxCell id="agent_backend" value="后端码农" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DDE6DB;strokeColor=#9DB599;strokeWidth=1.5;arcSize=10;fontSize=12;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="100" y="395" width="100" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="agent_frontend" value="前端码农" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DDE6DB;strokeColor=#9DB599;strokeWidth=1.5;arcSize=10;fontSize=12;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="230" y="395" width="100" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="agent_qa" value="测试工程师" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DDE6DB;strokeColor=#9DB599;strokeWidth=1.5;arcSize=10;fontSize=12;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="360" y="395" width="100" height="30" as="geometry"/>
+                </mxCell>
+                <mxCell id="agent_more" value="..." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DDE6DB;strokeColor=#9DB599;strokeWidth=1.5;arcSize=10;fontSize=12;fontColor=#7A7A7A;" parent="1" vertex="1">
+                    <mxGeometry x="490" y="395" width="60" height="30" as="geometry"/>
+                </mxCell>
+
+                <!-- 第5层：本地存储层 (storage) -->
+                <mxCell id="layer5_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D4DFD8;strokeColor=#8DA898;strokeWidth=2;" parent="1" vertex="1">
+                    <mxGeometry x="40" y="440" width="600" height="60" as="geometry"/>
+                </mxCell>
+                <mxCell id="layer5_label" value="本地存储层 (mmd_discussions/)" style="text;html=1;fontSize=12;fontColor=#4A4A4A;align=left;verticalAlign=top;fontStyle=1;" parent="1" vertex="1">
+                    <mxGeometry x="50" y="445" width="220" height="20" as="geometry"/>
+                </mxCell>
+
+                <mxCell id="storage_index" value="index.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=6;fillColor=#D4DFD8;strokeColor=#8DA898;strokeWidth=1.2;fontSize=11;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="100" y="455" width="80" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="storage_meta" value="meta.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=6;fillColor=#D4DFD8;strokeColor=#8DA898;strokeWidth=1.2;fontSize=11;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="220" y="455" width="80" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="storage_transcript" value="transcript_*.md" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=6;fillColor=#D4DFD8;strokeColor=#8DA898;strokeWidth=1.2;fontSize=10;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="340" y="455" width="100" height="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="storage_report" value="report_final.md" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=6;fillColor=#D4DFD8;strokeColor=#8DA898;strokeWidth=1.2;fontSize=10;fontColor=#4A4A4A;" parent="1" vertex="1">
+                    <mxGeometry x="480" y="455" width="100" height="40" as="geometry"/>
+                </mxCell>
+
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>

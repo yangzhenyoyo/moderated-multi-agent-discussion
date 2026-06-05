@@ -337,7 +337,8 @@ class MMDEngine:
         return {
             'consensus': consensus,
             'divergence': divergence,
-            'key_points': {self._get_participant_name(pid): content[:100] for pid, content in participant_inputs.items()}
+            'key_points': {self._get_participant_name(pid): content[:100] for pid, content in participant_inputs.items()},
+            'consensus_score': consensus_result.get('consensus_score', 0),
         }
     
     # ==================== 共识检测 ====================
@@ -379,6 +380,21 @@ class MMDEngine:
                   '他们', '我们', '你们', '大家', '自己', '可能', '应该', '是否',
                   '目前', '现在', '这样', '那样', '方面', '情况', '问题', '方案'}
 
+    # 分歧焦点提取额外过滤词（通用语气/衔接词）
+    FOCAL_STOP_WORDS = {'觉得', '认为', '看来', '不过', '而且', '还有', '另外',
+                        '比如', '或者', '然后', '虽然', '但是', '既然', '关于',
+                        '第一', '第二', '没有', '这个', '这些', '可以', '应该',
+                        '那么', '所以', '因为', '如果', '比较', '问题', '情况',
+                        '可能', '很多', '一些', '看到', '知道', '目前', '现在'}
+
+    # 共识度评分默认权重
+    DEFAULT_WEIGHTS = {
+        'topic_overlap': 0.30,
+        'sentiment': 0.30,
+        'engagement': 0.20,
+        'exhaustion': 0.20,
+    }
+
     def _has_disagreement_keywords(self, text: str) -> bool:
         """检测是否包含反对类关键词"""
         negative_indicators = ['反对', '拒绝', '不适合', '不建议', '不好', '不倾向', '不行', '不可']
@@ -410,7 +426,93 @@ class MMDEngine:
         for s in sets[1:]:
             common &= s  # 取交集
         return common
-    
+
+    def _get_consensus_weights(self) -> dict:
+        """从 config 读取共识度权重，缺省返回默认值"""
+        defaults = self.config.get('defaults', {})
+        config_weights = defaults.get('consensus_weights', {}).get('value', {})
+        weights = dict(self.DEFAULT_WEIGHTS)
+        weights.update({k: v for k, v in config_weights.items() if k in weights})
+        return weights
+
+    def _extract_2grams(self, text: str, extra_stop: set = None) -> set:
+        """从文本提取 2-gram 集合，过滤停用词和噪音字符
+
+        保留包含至少一个中文的 bigram，但排除含 CJK 标点的 bigram。
+        （规则：两个字符中至少有一个是 CJK 汉字，且不包含 CJK/全角标点）
+        """
+        chars = list(text)
+        grams = set()
+        for i in range(len(chars) - 1):
+            bg = chars[i] + chars[i + 1]
+            # 检查是否包含中文汉字（CJK Unified Ideographs U+4E00-9FFF）
+            cjk = any('一' <= c <= '鿿' for c in bg)
+            # 检查是否包含标点（排除 CJK 标点 U+3000-303F、全角标点 U+FF00-FFEF、ASCII 标点）
+            punct = any(
+                '　' <= c <= '〿' or '＀' <= c <= '￯'
+                or (0x0021 <= ord(c) <= 0x002f) or (0x003a <= ord(c) <= 0x0040)
+                or (0x005b <= ord(c) <= 0x0060) or (0x007b <= ord(c) <= 0x007e)
+                for c in bg
+            )
+            if not cjk or punct:
+                continue
+            if bg in self.STOP_WORDS:
+                continue
+            if extra_stop and bg in extra_stop:
+                continue
+            grams.add(bg)
+        return grams
+
+    def _calc_topic_overlap(self, texts: list) -> float:
+        """计算主题重叠度：2-gram Jaccard 相似度均值，返回 0.0~1.0"""
+        if len(texts) <= 1:
+            return 1.0
+        grams_list = [self._extract_2grams(t) for t in texts]
+        scores = []
+        for i in range(len(grams_list)):
+            for j in range(i + 1, len(grams_list)):
+                union = grams_list[i] | grams_list[j]
+                inter = grams_list[i] & grams_list[j]
+                scores.append(len(inter) / len(union) if union else 0)
+        return sum(scores) / len(scores) if scores else 0.0
+
+    def _calc_sentiment(self, texts: list) -> float:
+        """计算情感倾向一致度，返回 0.0~1.0"""
+        if len(texts) <= 1:
+            return 1.0
+        if any(self._has_disagreement_keywords(t) for t in texts):
+            return 0.0
+        agree_count = sum(1 for t in texts if self._has_agreement_keywords(t))
+        return agree_count / len(texts)
+
+    def _calc_engagement(self, texts: list) -> float:
+        """计算参与均衡度：发言长度变异系数，返回 0.0~1.0"""
+        if len(texts) <= 1:
+            return 1.0
+        lengths = [len(t) for t in texts]
+        mean = sum(lengths) / len(lengths)
+        if mean == 0:
+            return 1.0
+        variance = sum((l - mean) ** 2 for l in lengths) / len(lengths)
+        cv = (variance ** 0.5) / mean
+        # CV ≤ 0.3 不减分，> 0.3 线性扣减，CV 到 1.5 时归零
+        return max(0.0, min(1.0, 1.0 - (cv - 0.3) / 1.2))
+
+    def _extract_focal_divergence(self, texts: list) -> str:
+        """提取分歧焦点：各方独有的 2-gram"""
+        if len(texts) < 2:
+            return ''
+        grams_list = [self._extract_2grams(t, extra_stop=self.FOCAL_STOP_WORDS) for t in texts]
+        diffs = []
+        for i, g in enumerate(grams_list):
+            others = set()
+            for j in range(len(grams_list)):
+                if i != j:
+                    others |= grams_list[j]
+            unique = sorted(g - others, key=len, reverse=True)[:3]
+            if unique:
+                diffs.append(f"参与者{i+1}用词侧重点不同：「{'」、「'.join(unique)}」")
+        return '；'.join(diffs) if diffs else ''
 
     def _check_majority_by_topic(self, participant_inputs: dict) -> bool:
         """基于主题词重叠率检测多数一致（支持中文连续文本）"""
@@ -466,6 +568,142 @@ class MMDEngine:
             return True
 
         return False
+
+    def _check_exhaustion_for_scoring(self, current_inputs: dict) -> bool:
+        """评分引擎专用的发言衰竭检测（不含 all_agree_only）
+
+        评分中不应将「全员同意」视为衰竭——同意是共识的正面信号。
+        仅检测信号词和内容萎缩。
+        """
+        all_text = ' '.join(current_inputs.values())
+        for signal in self.EXHAUSTION_SIGNALS:
+            if signal in all_text:
+                return True
+        return False
+
+    def _compute_consensus_score(self, participant_inputs: dict) -> dict:
+        """计算 0-100 共识度分数（裁判员引擎）
+
+        Returns:
+            dict: {
+                'score': int (0-100),
+                'components': {topic_overlap/sentiment/engagement/exhaustion: {pct, score, max}},
+                'focal_divergence': str
+            }
+        """
+        texts = list(participant_inputs.values())
+        if not texts:
+            return {'score': 0, 'components': {}, 'focal_divergence': ''}
+
+        w = self._get_consensus_weights()
+        topic_pct = self._calc_topic_overlap(texts)
+        sent_pct = self._calc_sentiment(texts)
+        engag_pct = self._calc_engagement(texts)
+        exhaust_pct = 0.0 if self._check_exhaustion_for_scoring(participant_inputs) else 1.0
+
+        score = int(round((
+            topic_pct * w['topic_overlap'] +
+            sent_pct * w['sentiment'] +
+            engag_pct * w['engagement'] +
+            exhaust_pct * w['exhaustion']
+        ) * 100))
+
+        def _dim(name, pct, weight):
+            return {'pct': round(pct, 2), 'score': round(pct * weight * 100), 'max': round(weight * 100)}
+
+        return {
+            'score': score,
+            'components': {
+                'topic_overlap': _dim('topic_overlap', topic_pct, w['topic_overlap']),
+                'sentiment': _dim('sentiment', sent_pct, w['sentiment']),
+                'engagement': _dim('engagement', engag_pct, w['engagement']),
+                'exhaustion': _dim('exhaustion', exhaust_pct, w['exhaustion']),
+            },
+            'focal_divergence': self._extract_focal_divergence(texts),
+        }
+
+    def _should_activate_coach(self, score_data: dict) -> bool:
+        """裁判员数据决定是否激活教练员"""
+        comps = score_data.get('components', {})
+        score = score_data.get('score', 0)
+
+        # 条件1：主题重叠高 + 情感倾向低 → 聚焦分歧
+        if comps.get('topic_overlap', {}).get('pct', 0) >= 0.6 \
+           and comps.get('sentiment', {}).get('pct', 0) < 0.5:
+            return True
+
+        # 条件2：总分≥80 → 确认收束
+        if score >= 80:
+            return True
+
+        # 条件3：发言衰竭 + 总分≥60 → 确认收尾
+        if comps.get('exhaustion', {}).get('pct', 0) < 0.3 and score >= 60:
+            return True
+
+        return False
+
+    def _build_coach_prompt(self, score_data: dict) -> str:
+        """构建教练员 LLM prompt（只传结构化数据，不传原始发言）"""
+        comps = score_data.get('components', {})
+        diver = score_data.get('focal_divergence', '')
+        prompt = f"""你是讨论主持人，请根据以下态势数据生成本轮引导建议。
+
+## 共识态势
+共识度：{score_data.get('score', 0)}/100
+- 主题重叠：{comps.get('topic_overlap', {}).get('pct', 0) * 100:.0f}%
+- 情感倾向：{comps.get('sentiment', {}).get('pct', 0) * 100:.0f}%
+- 参与均衡度：{comps.get('engagement', {}).get('pct', 0) * 100:.0f}%
+- 发言饱和度：{comps.get('exhaustion', {}).get('pct', 0) * 100:.0f}%
+分歧焦点：{diver or '无'}
+
+## 约束
+请回复严格的 JSON 格式（不要额外解释）：
+{{
+  "active": true,
+  "type": "focused_disagreement" | "nearing_consensus" | "exhaustion_confirm",
+  "focus_area": "本轮最需要聚焦的具体问题（50字内）",
+  "reasoning": "基于以上态势数据，为什么需要聚焦这个领域（50字内）",
+  "confidence": "high" | "medium"
+}}
+
+禁止出现：表达你自己的观点偏好、评判哪方观点更好、建议提前结束。"""
+        return prompt
+
+    @staticmethod
+    def _parse_coach_response(raw: str) -> dict:
+        """解析教练员 LLM 的 JSON 输出，解析失败安全返回 {'active': False}"""
+        if not raw or not raw.strip():
+            return {'active': False}
+        try:
+            import json
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get('active') in (True, 'true', 'True'):
+                return {
+                    'active': True,
+                    'type': data.get('type', ''),
+                    'focus_area': data.get('focus_area', ''),
+                    'reasoning': data.get('reasoning', ''),
+                    'confidence': data.get('confidence', 'medium'),
+                }
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return {'active': False}
+
+    def _generate_coach_guidance(self, score_data: dict) -> dict:
+        """生成教练员引导建议（条件触发）"""
+        if not self._should_activate_coach(score_data):
+            return {'active': False}
+
+        prompt = self._build_coach_prompt(score_data)
+        moderator_id = self.config.get('moderator_agent', '')
+        if not moderator_id:
+            return {'active': False}
+
+        try:
+            raw = self._call_agent(moderator_id, prompt)
+            return self._parse_coach_response(raw)
+        except Exception:
+            return {'active': False}
 
     def check_consensus(self, participant_inputs: dict, threshold: str = 'all') -> bool:
         """
@@ -610,13 +848,21 @@ class MMDEngine:
         if mode is None:
             mode = self._get_defaults().get('consensus_detection', 'auto')
 
+        def _attach_score(result_dict):
+            """追加共识度评分到返回 dict"""
+            score_data = self._compute_consensus_score(participant_inputs)
+            result_dict['consensus_score'] = score_data['score']
+            result_dict['components'] = score_data['components']
+            result_dict['focal_divergence'] = score_data['focal_divergence']
+            return result_dict
+
         def _result(reached, level_label, content):
-            return {
+            return _attach_score({
                 'consensus_reached': reached,
                 'level': level_label,
                 'detection_mode': mode,
                 'content': content,
-            }
+            })
 
         if mode == 'fast':
             result = self.check_consensus(participant_inputs, 'all')
@@ -738,6 +984,24 @@ class MMDEngine:
                 f.write("未达成完全共识，请用户根据以上信息做出最终裁决。\n")
             f.write("\n")
 
+            # 共识度变化（从 round_summaries 读取评分数据）
+            scores = []
+            for s in round_summaries:
+                sc = s.get('consensus_score')
+                if isinstance(sc, (int, float)):
+                    scores.append(sc)
+            if scores:
+                f.write(f"## 共识度变化\n\n")
+                f.write("| 轮次 | 共识度 |\n")
+                f.write("|------|--------|\n")
+                for i, sc in enumerate(scores):
+                    bar = '█' * (sc // 10) + '░' * (10 - sc // 10)
+                    f.write(f"| {i+1} | {sc}/100 {bar} |\n")
+                if len(scores) >= 2:
+                    trend = '↗' if scores[-1] > scores[0] else '↘' if scores[-1] < scores[0] else '→'
+                    f.write(f"\n趋势：{trend}（从第 1 轮 {scores[0]} 到第 {len(scores)} 轮 {scores[-1]}）\n")
+                f.write("\n")
+
             tu = self._token_usage
             f.write(f"## 资源消耗\n")
             f.write(f"- 输入 Token：{tu['input']:,}\n")
@@ -827,6 +1091,8 @@ class MMDEngine:
         consensus_reached = False
         round_summaries = []
         all_inputs = []
+        last_score_data = None
+        detection_mode = self._get_defaults().get('consensus_detection', 'auto')
 
         while current_round < max_rounds and not consensus_reached:
             current_round += 1
@@ -842,6 +1108,11 @@ class MMDEngine:
                     lines.append(f"第{i+1}轮：{c} | {d[:100]}")
                 prev_context = "\n".join(lines)
 
+            # 教练员引导（基于上一轮态势，仅未共识时）
+            coach = {}
+            if last_score_data and detection_mode in ('auto', 'llm'):
+                coach = self._generate_coach_guidance(last_score_data)
+
             participant_inputs = {}
             for name in participant_names:
                 agent_id = self._get_agent_id(name)
@@ -856,6 +1127,8 @@ class MMDEngine:
                     topic, current_round, max_rounds, name,
                     prev_context, participant_inputs,
                     history_ref=history_ref,
+                    consensus_score_data=last_score_data,
+                    coach_guidance=coach if current_round > 1 else None,
                 )
                 agent_timeout = self._get_defaults().get('round_timeout_ms', 120000) // 1000
                 response = self._call_agent(agent_id, prompt, timeout=agent_timeout)
@@ -869,12 +1142,19 @@ class MMDEngine:
             all_inputs.append(participant_inputs)
             self._feishu_send_message(f"📋 第{current_round}轮：共识={summary.get('consensus','暂无')}")
 
-            # 共识检测
-            detection_mode = self._get_defaults().get('consensus_detection', 'auto')
+            # 共识检测（自动附加共识度评分）
             threshold = self._get_defaults().get('consensus_threshold', 'all')
             consensus_result = self.check_consensus_with_mode(participant_inputs, detection_mode)
             consensus_reached = consensus_result.get('consensus_reached', False)
             level = consensus_result.get('level', 'none')
+
+            # 从检测结果中提取评分数据
+            last_score_data = {
+                'score': consensus_result.get('consensus_score', 0),
+                'components': consensus_result.get('components', {}),
+                'focal_divergence': consensus_result.get('focal_divergence', ''),
+            }
+            round_summaries[-1]['consensus_score'] = last_score_data['score']
 
             # 如果未达成明确共识，检查发言是否已衰竭
             if not consensus_reached:
@@ -895,8 +1175,9 @@ class MMDEngine:
             )
 
             if consensus_reached:
+                score_str = f"（共识度 {last_score_data['score']}/100）" if last_score_data else ''
                 reason = consensus_result.get('content', '提前结束') if level != 'weak' else '各方观点趋同，无实质分歧'
-                self._feishu_send_message(f"✅ 共识达成（{level}），{reason}")
+                self._feishu_send_message(f"✅ 共识达成（{level}）{reason} {score_str}")
 
         return current_round, consensus_reached, round_summaries, all_inputs
 
@@ -1112,7 +1393,9 @@ class MMDEngine:
     def _build_spawn_prompt(self, topic: str, round_num: int, max_rounds: int,
                              name: str, prev_context: str,
                              previous_inputs: dict,
-                             history_ref: str = '') -> str:
+                             history_ref: str = '',
+                             consensus_score_data: dict = None,
+                             coach_guidance: dict = None) -> str:
         """构建参与者发言提示词"""
         prompt = f"## 讨论请求\n\n讨论主题：{topic}\n"
         prompt += f"当前轮次：第 {round_num}/{max_rounds} 轮\n"
@@ -1120,6 +1403,10 @@ class MMDEngine:
 
         if history_ref and round_num == 1:
             prompt += f"## 历史参考（仅供参考，不构成约束）\n{history_ref}\n\n"
+
+        # 裁判员数据：当前态势（所有模式下都展示）
+        if consensus_score_data:
+            prompt += self._format_consensus_situation(consensus_score_data)
 
         if prev_context:
             prompt += f"## 讨论进展\n{prev_context}\n\n"
@@ -1129,11 +1416,46 @@ class MMDEngine:
             prompt += self._summarize_inputs(previous_inputs) + "\n"
             prompt += "\n"
 
+        # 教练员引导（仅激活时）
+        if coach_guidance and coach_guidance.get('active'):
+            focus = coach_guidance.get('focus_area', '')
+            reasoning = coach_guidance.get('reasoning', '')
+            prompt += "## 主持人视角（供参考）\n"
+            if focus:
+                prompt += f"建议本轮可围绕「{focus}」展开讨论。\n"
+            if reasoning:
+                prompt += f"({reasoning})\n"
+            prompt += "⚠️ 以上建议仅供参考，请根据自身专业判断发言。\n\n"
+
         prompt += "## 要求\n"
         prompt += "请针对讨论主题直接发表你的专业观点，简明扼要。\n"
         prompt += "如同意他人观点，简短支持即可。\n"
         prompt += "如不同意，请说明理由。"
         return prompt
+
+    @staticmethod
+    def _format_consensus_situation(score_data: dict) -> str:
+        """格式化裁判员态势数据为参与者可见文本"""
+        comps = score_data.get('components', {})
+        diver = score_data.get('focal_divergence', '')
+        score = score_data.get('score', 0)
+
+        lines = ["## 当前讨论态势\n"]
+        lines.append(f"上一轮共识度：{score}/100\n")
+
+        labels = [('topic_overlap', '话题聚焦'), ('sentiment', '观点倾向'),
+                  ('engagement', '参与平衡'), ('exhaustion', '发言饱和度')]
+        for key, label in labels:
+            c = comps.get(key, {})
+            pct = c.get('pct', 0)
+            bar_len = int(pct * 10)
+            bar = '█' * bar_len + '░' * (10 - bar_len)
+            marker = '   ← 低分维度' if pct < 0.5 else ''
+            lines.append(f"- {label}：{bar} {pct * 100:.0f}%{marker}\n")
+
+        if diver:
+            lines.append(f"分歧焦点：{diver}\n")
+        return ''.join(lines)
 
     def _load_historical_references(self, discussion_id: str) -> str:
         """加载当前讨论引用的历史讨论结论

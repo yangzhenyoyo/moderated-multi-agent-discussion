@@ -38,6 +38,16 @@
       ],
       "type": "enum"
     },
+    "consensus_weights": {
+      "value": {
+        "topic_overlap": 0.30,
+        "sentiment": 0.30,
+        "engagement": 0.20,
+        "exhaustion": 0.20
+      },
+      "description": "共识度各维度权重，总和应≈1.0",
+      "type": "object"
+    },
     "summary_style": {
       "value": "brief",
       "description": "摘要风格",
@@ -61,6 +71,15 @@
     "path": "mmd_discussions",
     "format": "structured"
   },
-  "participants": [],
+  "participants": [
+    {"name": "后端码农", "agentId": "backend-engineer", "accountId": "be"},
+    {"name": "前端码农", "agentId": "frontend-engineer", "accountId": "fe"},
+    {"name": "需求分析大师", "agentId": "requirements-analyst", "accountId": "ra"},
+    {"name": "产品经理", "agentId": "product-manager", "accountId": "pm"},
+    {"name": "项目经理", "agentId": "project-manager", "accountId": "pjm"},
+    {"name": "测试大师", "agentId": "test-engineer", "accountId": "te"},
+    {"name": "老马", "agentId": "musk", "accountId": "musk"},
+    {"name": "架构师", "agentId": "architect", "accountId": "arch"}
+  ],
   "openclaw_path": "/Users/yangzhen/.npm-global/bin/openclaw"
 }

@@ -533,6 +533,173 @@ class TestConsensusDetection(unittest.TestCase):
         }, 'auto')
         self.assertTrue(result['consensus_reached'])
 
+    # ---- 共识度评分（裁判员）测试 ----
+
+    def test_consensus_score_full_agreement(self):
+        """双方完全一致 → 100 分"""
+        text = ('我同意用微服务架构，这个方案非常适合我们当前业务场景，'
+                '值得采纳并推广到全团队使用，我认为这是正确的技术方向')
+        result = self.engine.check_consensus_with_mode({
+            'A': text,
+            'B': text,
+        }, 'fast')
+        self.assertIn('consensus_score', result)
+        self.assertEqual(result['consensus_score'], 100)
+
+    def test_consensus_score_disagreement(self):
+        """存在反对 → sentiment 维度 0 分"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '我同意这个方案',
+            'B': '我反对这个方案',
+        }, 'fast')
+        self.assertEqual(result['components']['sentiment']['pct'], 0.0)
+
+    def test_consensus_score_single_participant(self):
+        """单人 → 各维度满分，但不影响 consensus_reached"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '微服务架构需要拆分多个独立部署的服务单元',
+        }, 'fast')
+        self.assertEqual(result['consensus_score'], 100, "单人应满分")
+
+    def test_consensus_score_mixed(self):
+        """混合情况 → 中间值"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '微服务架构适合复杂业务，特别是需要独立部署的场景',
+            'B': '单体架构更简单，开发和部署都很方便',
+        }, 'fast')
+        score = result['consensus_score']
+        self.assertGreater(score, 0)
+        self.assertLess(score, 100)
+
+    def test_consensus_score_engagement_balanced(self):
+        """双方长度相近 → 不减分"""
+        texts = ['A' * 200, 'B' * 180]
+        pct = self.engine._calc_engagement(texts)
+        self.assertEqual(pct, 1.0)
+
+    def test_consensus_score_engagement_imbalanced(self):
+        """一方长篇/一方短 → 扣分"""
+        texts = ['A' * 500, 'B' * 20]
+        pct = self.engine._calc_engagement(texts)
+        self.assertLess(pct, 0.5)
+
+    def test_consensus_score_focal_divergence(self):
+        """分歧焦点提取（2-gram 级别差异）"""
+        texts = ['推荐使用关系型数据库存储用户数据',
+                 '推荐使用缓存数据库提高查询速度']
+        diver = self.engine._extract_focal_divergence(texts)
+        # 双方 unique bigram 体现差异
+        self.assertIn('参与者1', diver)
+        self.assertIn('参与者2', diver)
+        self.assertNotEqual(diver, '')
+
+    def test_consensus_score_weight_config(self):
+        """config 权重覆盖生效"""
+        self.engine.config.setdefault('defaults', {})['consensus_weights'] = {
+            'value': {'topic_overlap': 0.50, 'sentiment': 0.30, 'engagement': 0.10, 'exhaustion': 0.10}
+        }
+        w = self.engine._get_consensus_weights()
+        self.assertEqual(w['topic_overlap'], 0.50)
+        self.assertEqual(w['engagement'], 0.10)
+        self.assertEqual(w['exhaustion'], 0.10)
+
+    def test_consensus_score_high_score_with_disagreement(self):
+        """有人反对但其他维度拉高总分 → 共识检测仍判不结束"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '微服务架构适合复杂业务，需要独立部署，服务拆分，数据分区',
+            'B': '我反对微服务，不适合',
+        }, 'auto')
+        self.assertFalse(result['consensus_reached'],
+                         "有反对词时 consensus_reached 应为 False")
+        self.assertIn('consensus_score', result)
+
+    # ---- 教练员测试 ----
+
+    def test_coach_no_activation_scattered(self):
+        """主题重叠低 → 不激活"""
+        score_data = {
+            'score': 30,
+            'components': {
+                'topic_overlap': {'pct': 0.2},
+                'sentiment': {'pct': 0.5},
+                'engagement': {'pct': 0.8},
+                'exhaustion': {'pct': 1.0},
+            },
+        }
+        self.assertFalse(self.engine._should_activate_coach(score_data))
+
+    def test_coach_activation_focus(self):
+        """主题重叠高 + 情感倾向低 → 激活聚焦分歧"""
+        score_data = {
+            'score': 55,
+            'components': {
+                'topic_overlap': {'pct': 0.8},
+                'sentiment': {'pct': 0.2},
+                'engagement': {'pct': 0.8},
+                'exhaustion': {'pct': 1.0},
+            },
+        }
+        self.assertTrue(self.engine._should_activate_coach(score_data))
+
+    def test_coach_activation_nearing(self):
+        """分数≥80 → 激活确认收束"""
+        score_data = {
+            'score': 85,
+            'components': {
+                'topic_overlap': {'pct': 0.9},
+                'sentiment': {'pct': 0.8},
+                'engagement': {'pct': 0.8},
+                'exhaustion': {'pct': 1.0},
+            },
+        }
+        self.assertTrue(self.engine._should_activate_coach(score_data))
+
+    def test_coach_json_parse_failure(self):
+        """JSON 解析失败 → active: False 安全返回"""
+        result = MMDEngine._parse_coach_response('')  # 空输入
+        self.assertFalse(result['active'])
+        result = MMDEngine._parse_coach_response('不是json')
+        self.assertFalse(result['active'])
+        result = MMDEngine._parse_coach_response('{"active": false}')
+        self.assertFalse(result['active'])
+
+    def test_coach_parse_success(self):
+        """有效 JSON → 正确解析"""
+        raw = '{"active": true, "type": "focused_disagreement", "focus_area": "数据库选型", "reasoning": "其他维度趋同", "confidence": "high"}'
+        result = MMDEngine._parse_coach_response(raw)
+        self.assertTrue(result['active'])
+        self.assertEqual(result['focus_area'], '数据库选型')
+
+    def test_coach_build_prompt(self):
+        """教练 prompt 不应包含原始发言"""
+        score_data = {
+            'score': 62,
+            'components': {
+                'topic_overlap': {'pct': 0.8},
+                'sentiment': {'pct': 0.17},
+                'engagement': {'pct': 0.75},
+                'exhaustion': {'pct': 0.7},
+            },
+            'focal_divergence': '参与者用词不同',
+        }
+        prompt = self.engine._build_coach_prompt(score_data)
+        self.assertIn('62/100', prompt)
+        self.assertIn('80%', prompt)
+        self.assertIn('JSON', prompt)
+        # 不应该包含 "A:" 或 "B:" 等原始发言前缀
+        self.assertNotIn('A:', prompt)
+        self.assertNotIn('B:', prompt)
+
+    def test_fast_mode_shows_score(self):
+        """fast 模式返回共识度评分"""
+        result = self.engine.check_consensus_with_mode({
+            'A': '同意',
+            'B': '同意',
+        }, 'fast')
+        self.assertIn('consensus_score', result)
+        self.assertIn('components', result)
+        self.assertIn('focal_divergence', result)
+
 
 class TestCallAgent(unittest.TestCase):
     """Agent 调用测试"""
